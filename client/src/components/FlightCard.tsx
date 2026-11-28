@@ -82,6 +82,7 @@ export function FlightCard({
   isConnected = false,
 }: FlightCardProps) {
   const { t, i18n } = useTranslation();
+  const isArabic = i18n.resolvedLanguage === "ar";
 
   const arrivalDayOffset = dayOffset(
     flight.departureTime,
@@ -91,18 +92,14 @@ export function FlightCard({
   );
 
   const formatPrice = (price: number) => {
-    return (price / 100).toLocaleString(
-      i18n.language === "ar" ? "ar-SA" : "en-US"
-    );
+    return (price / 100).toLocaleString(isArabic ? "ar-SA" : "en-US");
   };
 
   const calculateDuration = (departure: Date, arrival: Date) => {
     const diff = new Date(arrival).getTime() - new Date(departure).getTime();
     const hours = Math.floor(diff / (1000 * 60 * 60));
     const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-    return i18n.language === "ar"
-      ? `${hours}س ${minutes}د`
-      : `${hours}h ${minutes}m`;
+    return isArabic ? `${hours}س ${minutes}د` : `${hours}h ${minutes}m`;
   };
 
   const displayStatus: FlightStatusType =

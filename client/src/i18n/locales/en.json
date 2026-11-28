@@ -241,6 +241,8 @@
     "economy": "Economy Class",
     "business": "Business Class",
     "seatsAvailable": "{{count}} seat(s) available",
+    "seatsAvailable_one": "{{count}} seat available",
+    "seatsAvailable_other": "{{count}} seats available",
     "bookNow": "Book Now",
     "comparing": "Comparing Flights",
     "selectFlight": "Select Flight",
@@ -1093,6 +1095,7 @@
     "gate": "Gate"
   },
   "accessibility": {
+    "changeLanguage": "Change language",
     "skipToContent": "Skip to main content",
     "mainNavigation": "Main navigation",
     "adminNavigation": "Admin navigation",
