@@ -36,6 +36,8 @@ jobs:
           --health-retries=10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: "24.x"
@@ -51,6 +53,30 @@ jobs:
         env:
           DATABASE_URL: mysql://root:test_password@127.0.0.1:3306/ais_migration_test
         run: node diag/forensic-97.mjs
+      - name: Run the owner's reproduction tool on the original and corrected source
+        if: always()
+        env:
+          ORIGINAL_HEAD: e769410006f7047c9f6ade272593615564a6fde8
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '{"password":"test_password"}\n' > "$RUNNER_TEMP/diag-credentials.json"
+          mkdir -p "$RUNNER_TEMP/receipts"
+          cp scripts/ci/forensic-data-audit.ts "$RUNNER_TEMP/corrected-audit.ts"
+          git show "$ORIGINAL_HEAD:scripts/ci/forensic-data-audit.ts" > scripts/ci/forensic-data-audit.ts
+          echo "== original source (PR #407 head) =="
+          node --import tsx diag/tools/reproduce-query.ts --port=3306 --credentials-file="$RUNNER_TEMP/diag-credentials.json" --output="$RUNNER_TEMP/receipts/original-${{ matrix.mysql }}.json" || true
+          cp "$RUNNER_TEMP/corrected-audit.ts" scripts/ci/forensic-data-audit.ts
+          echo "== corrected source (diagnostic branch) =="
+          node --import tsx diag/tools/reproduce-query.ts --port=3306 --credentials-file="$RUNNER_TEMP/diag-credentials.json" --output="$RUNNER_TEMP/receipts/corrected-${{ matrix.mysql }}.json" || true
+          rm -f "$RUNNER_TEMP/diag-credentials.json"
+          echo "== receipts =="
+          for f in "$RUNNER_TEMP"/receipts/*.json; do echo "--- $f"; cat "$f"; done
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: reproduce-query-receipts-mysql-${{ matrix.mysql }}
+          path: ${{ runner.temp }}/receipts/
       - name: Run the failing forensic suite with error projection
         if: always()
         env:
