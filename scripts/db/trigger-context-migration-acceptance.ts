@@ -80,7 +80,9 @@ try {
   );
   report.serverVersion = version[0].version;
   const history = readHistory();
-  const names = Object.keys(history.at(-1)!.snapshot.triggers ?? {});
+  const latest = history.at(-1);
+  if (!latest) throw new Error("MIGRATION_HISTORY_EMPTY");
+  const names = Object.keys(latest.snapshot.triggers ?? {});
   // Fixture expectations are selected in advance, not copied from inspected rows.
   // The local launch owns this deliberately chosen account and MySQL default mode.
   const expectedContext = {
