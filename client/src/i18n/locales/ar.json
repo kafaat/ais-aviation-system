@@ -241,6 +241,12 @@
     "economy": "الدرجة السياحية",
     "business": "درجة الأعمال",
     "seatsAvailable": "{{count}} مقعد متاح",
+    "seatsAvailable_zero": "لا توجد مقاعد متاحة",
+    "seatsAvailable_one": "مقعد واحد متاح",
+    "seatsAvailable_two": "مقعدان متاحان",
+    "seatsAvailable_few": "{{count}} مقاعد متاحة",
+    "seatsAvailable_many": "{{count}} مقعدًا متاحًا",
+    "seatsAvailable_other": "عدد المقاعد المتاحة: {{count}}",
     "bookNow": "احجز الآن",
     "comparing": "مقارنة الرحلات",
     "selectFlight": "اختيار الرحلة",
@@ -1093,6 +1099,7 @@
     "gate": "البوابة"
   },
   "accessibility": {
+    "changeLanguage": "تغيير اللغة",
     "skipToContent": "التخطي إلى المحتوى الرئيسي",
     "mainNavigation": "التنقل الرئيسي",
     "adminNavigation": "تنقل المسؤول",

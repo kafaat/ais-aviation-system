@@ -9,7 +9,7 @@ import {
 } from "./ui/dropdown-menu";
 
 export function LanguageSwitcher() {
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
 
   const changeLanguage = (lng: string) => {
     i18n.changeLanguage(lng);
@@ -24,9 +24,7 @@ export function LanguageSwitcher() {
         <Button
           variant="ghost"
           size="icon"
-          aria-label={
-            i18n.language === "ar" ? "تغيير اللغة" : "Change language"
-          }
+          aria-label={t("accessibility.changeLanguage")}
         >
           <Globe className="h-5 w-5" />
         </Button>
