@@ -145,11 +145,14 @@ jobs:
     outputs:
       evidence-dir: ${{ steps.coverage.outputs.evidence-dir }}
 
+    env:
+      AIS_TRIGGER_POLICY_FILE: ${{ github.workspace }}/scripts/ci/fixtures/trigger-policy.mysql-root.json
     services:
       mysql:
         image: mysql:8.0
         env:
           MYSQL_ROOT_PASSWORD: test_password
+          MYSQL_ROOT_HOST: "%"
           MYSQL_DATABASE: ais_test
         ports:
           - 3306:3306
@@ -454,11 +457,14 @@ jobs:
     needs: [lint, test]
     timeout-minutes: 20
 
+    env:
+      AIS_TRIGGER_POLICY_FILE: ${{ github.workspace }}/scripts/ci/fixtures/trigger-policy.mysql-root.json
     services:
       mysql:
         image: mysql:8.0
         env:
           MYSQL_ROOT_PASSWORD: test_password
+          MYSQL_ROOT_HOST: "%"
           MYSQL_DATABASE: ais_test
         ports:
           - 3306:3306

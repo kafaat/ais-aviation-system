@@ -29,11 +29,14 @@ jobs:
       fail-fast: false
       matrix:
         mysql: ["8.0", "9.7"]
+    env:
+      AIS_TRIGGER_POLICY_FILE: ${{ github.workspace }}/scripts/ci/fixtures/trigger-policy.mysql-root.json
     services:
       mysql:
         image: mysql:${{ matrix.mysql }}
         env:
           MYSQL_ROOT_PASSWORD: test_password
+          MYSQL_ROOT_HOST: "%"
           MYSQL_DATABASE: ais_migration_test
           AIS_DISPOSABLE_DATABASE: "true"
         ports:
@@ -219,11 +222,14 @@ jobs:
     name: Previous Release Upgrade Replay
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      AIS_TRIGGER_POLICY_FILE: ${{ github.workspace }}/scripts/ci/fixtures/trigger-policy.mysql-root.json
     services:
       mysql:
         image: mysql:8.0
         env:
           MYSQL_ROOT_PASSWORD: test_password
+          MYSQL_ROOT_HOST: "%"
           MYSQL_DATABASE: ais_upgrade_test
         ports:
           - 3306:3306
