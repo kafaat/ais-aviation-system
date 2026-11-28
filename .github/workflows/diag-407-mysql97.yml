@@ -1,0 +1,61 @@
+name: Diagnostic 407 MySQL 9.7
+
+# One-off diagnostic for PR #407: the forensic audit's
+# payment_history_duplicate_intent query fails on MySQL 9.7 but passes on
+# 8.0. This workflow runs the exact statements on both servers and prints
+# the native error projection. It lives only on the diagnostic branch.
+on:
+  push:
+    branches: ["claude/diag-407-mysql97"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe (MySQL ${{ matrix.mysql }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        mysql: ["8.0", "9.7"]
+    services:
+      mysql:
+        image: mysql:${{ matrix.mysql }}
+        env:
+          MYSQL_ROOT_PASSWORD: test_password
+          MYSQL_DATABASE: ais_migration_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -u root -ptest_password"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "24.x"
+          package-manager-cache: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Replay committed migrations on an empty database
+        env:
+          DATABASE_URL: mysql://root:test_password@127.0.0.1:3306/ais_migration_test
+        run: pnpm run db:migrate
+      - name: Probe the duplicate-intent audit statements
+        env:
+          DATABASE_URL: mysql://root:test_password@127.0.0.1:3306/ais_migration_test
+        run: node diag/forensic-97.mjs
+      - name: Run the failing forensic suite with error projection
+        if: always()
+        env:
+          NODE_ENV: test
+          AIS_DISPOSABLE_DATABASE: "true"
+          AIS_FORENSIC_DIAG: "1"
+          DATABASE_URL: mysql://root:test_password@127.0.0.1:3306/ais_migration_test
+        run: pnpm exec vitest run server/__tests__/forensic-financial-integrity-mysql.test.ts

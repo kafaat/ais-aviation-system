@@ -363,7 +363,26 @@ export async function inspectForensicData(
         result.truncated = total > result.recordIds.length;
         if (total > 0 && report.status === "pass")
           report.status = "review_required";
-      } catch {
+      } catch (error) {
+        // Diagnostic branch only: project the native error code for #407.
+        if (process.env.AIS_FORENSIC_DIAG === "1") {
+          const native = error as {
+            code?: unknown;
+            errno?: unknown;
+            sqlState?: unknown;
+            sqlMessage?: unknown;
+            message?: unknown;
+          };
+          console.error(
+            JSON.stringify({
+              forensicDiag: f.id,
+              code: native.code ?? null,
+              errno: native.errno ?? null,
+              sqlState: native.sqlState ?? null,
+              sqlMessage: native.sqlMessage ?? native.message ?? null,
+            })
+          );
+        }
         // Driver errors may embed SQL, connection details or values. Never persist them.
         result.error = "QUERY_FAILED";
         report.status = "blocked";
