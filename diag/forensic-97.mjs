@@ -27,6 +27,9 @@ const variants = [
   ["F_no_having", "SELECT COUNT(*) AS total FROM (SELECT SHA2(stripePaymentIntentId, 256) AS recordId FROM payments WHERE stripePaymentIntentId IS NOT NULL GROUP BY stripePaymentIntentId) findings"],
   ["G_sha2_in_group", "SELECT COUNT(*) AS total FROM (SELECT SHA2(stripePaymentIntentId, 256) AS recordId FROM payments WHERE stripePaymentIntentId IS NOT NULL GROUP BY SHA2(stripePaymentIntentId, 256) HAVING COUNT(*) > 1) findings"],
   ["H_any_value", "SELECT COUNT(*) AS total FROM (SELECT ANY_VALUE(SHA2(stripePaymentIntentId, 256)) AS recordId FROM payments WHERE stripePaymentIntentId IS NOT NULL GROUP BY stripePaymentIntentId HAVING COUNT(*) > 1) findings"],
+  ["J_group_first_hash_outside", "SELECT COUNT(*) AS total FROM (SELECT SHA2(d.stripePaymentIntentId, 256) AS recordId FROM (SELECT stripePaymentIntentId FROM payments WHERE stripePaymentIntentId IS NOT NULL GROUP BY stripePaymentIntentId HAVING COUNT(*) > 1) d) findings"],
+  ["K_group_first_hash_outside_rows", "SELECT recordId FROM (SELECT SHA2(d.stripePaymentIntentId, 256) AS recordId FROM (SELECT stripePaymentIntentId FROM payments WHERE stripePaymentIntentId IS NOT NULL GROUP BY stripePaymentIntentId HAVING COUNT(*) > 1) d) findings ORDER BY recordId LIMIT 50"],
+  ["L_version_with_update", "SHOW GLOBAL VARIABLES WHERE Variable_name = 'version_with_update'"],
   ["I_passenger_count_control", "SELECT COUNT(*) AS total FROM (SELECT b.id AS recordId FROM bookings b LEFT JOIN passengers p ON p.bookingId = b.id GROUP BY b.id, b.numberOfPassengers HAVING COUNT(p.id) <> b.numberOfPassengers) findings"],
 ];
 
