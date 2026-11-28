@@ -1,5 +1,20 @@
 # Changelog
 
+## What's Changed in v1.45.2
+
+<!-- ais-release-source: b3de65c4447d35a8f8b1eef762659adcac88ccb1 -->
+<!-- ais-release-notes:start -->
+
+### Bug Fixes
+
+- fix(i18n): resolve region-tagged arabic and add seat plural forms (#409) (b3de65c4)
+
+**Full Changelog**: https://github.com/kafaat/ais-aviation-system/compare/v1.45.1...v1.45.2
+
+<!-- ais-release-notes:end -->
+
+---
+
 ## What's Changed in v1.45.1
 
 <!-- ais-release-source: 97f5fbf3375102fff420a2e8f404bd2e9f742fbf -->
