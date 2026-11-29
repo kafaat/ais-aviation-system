@@ -2,7 +2,7 @@
 !include <C4/C4_Context>
 !pragma layout smetana
 
-title AIS Aviation System - C4 Level 1: System Context (repository kafaat/ais-aviation-system, main 1e8fd5d0, v1.45.2)
+title AIS Aviation System - C4 Level 1: System Context (repository kafaat/ais-aviation-system, main 398c53fd, v1.45.2)
 
 LAYOUT_WITH_LEGEND()
 

@@ -2,7 +2,7 @@
 !include <C4/C4_Container>
 !pragma layout smetana
 
-title AIS Aviation System - C4 Level 2: Containers (main 1e8fd5d0, v1.45.2)
+title AIS Aviation System - C4 Level 2: Containers (main 398c53fd, v1.45.2)
 
 LAYOUT_WITH_LEGEND()
 
@@ -12,12 +12,12 @@ System_Boundary(ais, "AIS Aviation System") {
   Container(spa, "Web client", "React 19, TypeScript, Vite 7, Tailwind 4, shadcn/ui, Wouter, i18next", "42 pages, 122 components; tRPC React Query client; PWA, dark mode, accessibility toolbar; served as static dist/public")
   Container(nginx, "Edge proxy", "Nginx (production compose)", "TLS termination, routes to api1..api3 replicas")
   Container(api, "API server", "Node 22, Express 4, tRPC 11", "119 domain routers under /api/trpc; REST mirror via trpc-to-openapi at /api/rest; Swagger /api/docs; /api/metrics; Stripe webhook; security headers, rate limits, request timeout, tenant scope, audit")
-  Container(worker, "Background worker", "Node 22, BullMQ, node-cron (dist/worker.js)", "Queues: emails, scheduled, webhook-retry; v2 workers; cron: reconciliation, check-in reminders, loyalty cleanup, scheduled tasks lease")
+  Container(worker, "Background worker", "Node 22, BullMQ, node-cron (dist/worker.js)", "Queues: emails, scheduled, webhook-retry; v2 workers; outbox relay; cron: weather refresh, auto check-in, privacy requests, hotel fulfilment, alerts and on-call delivery, refund workers, expired-lock release; jobs: reconciliation, check-in reminder, loyalty cleanup")
   Container(migrator, "Migrator", "Node 22, Drizzle migrations (scripts/db/migrate.ts)", "migrate / preflight / verify / baseline; schema contract incl. triggers; replay acceptance on MySQL 8.0 and 9.7 in CI")
   Container(acceptance, "Acceptance runner", "Node 22 (scripts/ci/railway-acceptance.ts)", "Staging only: 172 live transaction checks against real MySQL and Redis, login journey, health probes")
   Container(auth, "Auth service", "Python FastAPI, SQLAlchemy, bcrypt", "/auth/register, /auth/login, /auth/verify-password, /auth/health; shared service token")
-  ContainerDb(mysql, "Primary database", "MySQL 8.0 / 9.7 (TiDB-compatible), Drizzle ORM", "203 tables, 81 migrations; bookings, payments, receipts, ledger, inventory locks, loyalty, DCS, warehouse exports, audit logs; 6 financial triggers")
-  ContainerDb(redis, "Redis", "Redis 7/8", "Search and calendar cache with generations, rate-limit counters, idempotency claims, BullMQ queues, session fencing")
+  ContainerDb(mysql, "Primary database", "MySQL 8.0 / 9.7 (TiDB-compatible), Drizzle ORM", "203 tables, 81 migrations; bookings, payments, receipts, ledger, inventory locks, loyalty, DCS, warehouse exports, audit logs; durable idempotency_requests, outbox, event_deliveries, stripe_events; 6 financial triggers")
+  ContainerDb(redis, "Redis", "Redis 7/8", "Search and calendar cache with source generations, rate-limit windows (in-memory fallback when Redis is down), BullMQ queues")
   Container(stripemock, "stripe-mock", "stripe-mock (staging only)", "Stand-in for Stripe API in Railway staging")
 }
 
@@ -30,13 +30,13 @@ System_Ext(obs, "OTLP collector / Sentry / Prometheus", "Telemetry")
 Rel(traveler, nginx, "Uses", "HTTPS")
 Rel(nginx, api, "Proxies", "HTTP")
 Rel(traveler, spa, "Loads", "HTTPS")
-Rel(spa, api, "Calls", "tRPC over HTTP (superjson), REST /api/rest, SSE/WS for live state")
+Rel(spa, api, "Calls", "tRPC httpBatchLink over HTTPS (superjson); REST mirror /api/rest")
 Rel(api, mysql, "Reads/writes in transactions", "mysql2 pool")
-Rel(api, redis, "Caches, fences, rate-limits, enqueues jobs", "ioredis")
+Rel(api, redis, "Caches with generations, rate-limits, enqueues jobs", "ioredis")
 Rel(api, auth, "Registers users and verifies passwords", "HTTP + bearer service token")
 Rel(auth, mysql, "Reads/writes users", "SQLAlchemy")
 Rel(worker, redis, "Consumes queues, scheduler lease", "BullMQ")
-Rel(worker, mysql, "Processes outbox, reconciliation, notifications", "mysql2 pool")
+Rel(worker, mysql, "Relays outbox rows, reconciliation, notifications", "mysql2 pool")
 Rel(migrator, mysql, "Applies and verifies migrations", "mysql2")
 Rel(acceptance, api, "Probes health, login journey", "HTTP")
 Rel(acceptance, mysql, "Runs transaction acceptance on a disposable schema", "mysql2")

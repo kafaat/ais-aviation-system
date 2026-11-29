@@ -10,6 +10,8 @@
 
 Capability status words used in the diagrams (demo, blocked, acceptance pending) follow the implementation and acceptance table in [`CLAUDE.md`](../../../CLAUDE.md) and [`docs/operations/provider-acceptance.md`](../../operations/provider-acceptance.md).
 
+Every element and relationship is traced to source in [`evidence-map.md`](evidence-map.md) with an observed / inferred / external status. Update the map together with the diagrams; a relationship without a source row does not belong in a diagram.
+
 ## Rendering
 
 The `.puml` files use the C4 library bundled with PlantUML's standard library (`!include <C4/C4_Context>` etc.), so no network access is required. They also pin the built-in Smetana layout engine (`!pragma layout smetana`), which renders without Graphviz; with Graphviz installed you may remove that pragma for the default layout.
