@@ -2,7 +2,7 @@
 !include <C4/C4_Component>
 !pragma layout smetana
 
-title AIS Aviation System - C4 Level 3: API server components (server/, main 1e8fd5d0)
+title AIS Aviation System - C4 Level 3: API server components (server/, main 398c53fd)
 
 LAYOUT_WITH_LEGEND()
 
@@ -29,8 +29,8 @@ Container_Boundary(api, "API server (Express 4 + tRPC 11)") {
 
   Component(services, "Service layer", "server/services (344 modules)", "Business logic: booking-checkout, inventory-capacity, rbd-inventory, order-servicing, refunds, wallet-funding, pricing/*, payment-providers/*, dcs/*, audit, cache-generation-authority, cron, queue-v2, email, sms, gds, intelligence/gateway")
   Component(db, "Data access", "server/db.ts + drizzle/schema.ts", "mysql2 pool, transaction helpers, tenant-scoped reads; schema source of truth; forensic read-only audits in scripts/ci")
-  Component(queue, "Queue producers", "server/queue/queues.ts", "emails, scheduled, webhook-retry queues; outbox and inbox tables for exactly-once delivery")
-  Component(webhook, "Stripe webhook handler", "server/webhooks/stripe.ts", "Signature verification, idempotent event inbox, collection settlement, refund and dispute projections")
+  Component(queue, "Queue producers", "server/queue/queues.ts", "emails, scheduled, webhook-retry queues; outbox and event_deliveries rows written in business transactions (MySQL) for exactly-once delivery")
+  Component(webhook, "Stripe webhook handler", "server/webhooks/stripe.ts", "Signature verification, stripe_events inbox, collection settlement, refund and dispute projections")
 }
 
 Rel(spa, appRouter, "tRPC / REST calls", "HTTPS")
@@ -51,7 +51,7 @@ Rel(rCust, services, "Uses", "")
 Rel(rPartner, services, "Uses", "")
 Rel(rAdmin, services, "Uses", "")
 Rel(services, db, "Transactions, locks, audit rows", "Drizzle")
-Rel(services, redis, "Cache generations, idempotency, rate limits", "ioredis")
+Rel(services, redis, "Cache generations, rate-limit windows", "ioredis")
 Rel(services, queue, "Enqueues jobs", "")
 Rel(queue, redis, "BullMQ", "")
 Rel(worker, redis, "Consumes", "BullMQ")
