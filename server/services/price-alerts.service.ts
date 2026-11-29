@@ -5,9 +5,15 @@ import {
   priceAlerts,
   flights,
   airports,
+  notifications,
   type InsertPriceAlert,
 } from "../../drizzle/schema";
 import { createNotification } from "./notification.service";
+import {
+  PRICE_ALERT_TITLE,
+  decidePriceAlertDelivery,
+  formatPriceAlertMessage,
+} from "./price-alert-delivery";
 
 /**
  * Create a new price alert
@@ -325,6 +331,7 @@ export async function checkAlerts() {
       targetPrice: number;
       currentPrice: number;
       previousPrice: number | null;
+      observedAt: Date;
     }> = [];
 
     for (const alert of activeAlerts) {
@@ -336,12 +343,13 @@ export async function checkAlerts() {
       );
 
       if (currentPrice !== null) {
+        const observedAt = new Date();
         // Update the current price and last checked time
         await db
           .update(priceAlerts)
           .set({
             currentPrice,
-            lastChecked: new Date(),
+            lastChecked: observedAt,
           })
           .where(eq(priceAlerts.id, alert.id));
 
@@ -350,7 +358,7 @@ export async function checkAlerts() {
         const shouldNotify =
           currentPrice <= alert.targetPrice &&
           (!alert.notifiedAt ||
-            new Date().getTime() - alert.notifiedAt.getTime() >
+            observedAt.getTime() - alert.notifiedAt.getTime() >
               24 * 60 * 60 * 1000);
 
         if (shouldNotify) {
@@ -362,20 +370,49 @@ export async function checkAlerts() {
             targetPrice: alert.targetPrice,
             currentPrice,
             previousPrice: alert.currentPrice,
+            observedAt,
           });
-
-          // Update notification timestamp
-          await db
-            .update(priceAlerts)
-            .set({ notifiedAt: new Date() })
-            .where(eq(priceAlerts.id, alert.id));
         }
       }
     }
 
-    // Send notifications for each triggered alert
+    // Deliver each triggered alert under the delivery policy: no delivery in
+    // quiet hours and at most PRICE_ALERT_DAILY_CAP per user per 24 hours.
+    // A deferred alert keeps notifiedAt unset so a later check delivers it.
+    let deferredQuietHours = 0;
+    let deferredDailyCap = 0;
+    const sentInLast24hByUser = new Map<number, number>();
     for (const triggered of alertsTriggered) {
       try {
+        const now = new Date();
+        let sentInLast24h = sentInLast24hByUser.get(triggered.userId);
+        if (sentInLast24h === undefined) {
+          const [row] = await db
+            .select({ total: sql<number>`count(*)`.mapWith(Number) })
+            .from(notifications)
+            .where(
+              and(
+                eq(notifications.userId, triggered.userId),
+                eq(notifications.type, "promo"),
+                eq(notifications.title, PRICE_ALERT_TITLE),
+                gte(
+                  notifications.createdAt,
+                  new Date(now.getTime() - 24 * 60 * 60 * 1000)
+                )
+              )
+            );
+          sentInLast24h = row?.total ?? 0;
+        }
+        const decision = decidePriceAlertDelivery({ now, sentInLast24h });
+        if (decision === "deferred_quiet_hours") {
+          deferredQuietHours += 1;
+          continue;
+        }
+        if (decision === "deferred_daily_cap") {
+          deferredDailyCap += 1;
+          continue;
+        }
+
         // Look up airport names for the notification message
         const [origin] = await db
           .select({ code: airports.code, city: airports.city })
@@ -390,19 +427,30 @@ export async function checkAlerts() {
           .limit(1);
 
         const routeStr = `${origin?.city || origin?.code || "Unknown"} → ${dest?.city || dest?.code || "Unknown"}`;
-        const oldPriceStr = triggered.previousPrice
-          ? `${(triggered.previousPrice / 100).toFixed(2)} SAR`
-          : "N/A";
-        const newPriceStr = `${(triggered.currentPrice / 100).toFixed(2)} SAR`;
-        const targetPriceStr = `${(triggered.targetPrice / 100).toFixed(2)} SAR`;
 
         await createNotification(
           triggered.userId,
           "promo",
-          "Price Drop Alert",
-          `Great news! The price for ${routeStr} dropped from ${oldPriceStr} to ${newPriceStr}, reaching your target of ${targetPriceStr}. Book now to lock in this price!`,
-          { link: "/price-alerts" }
+          PRICE_ALERT_TITLE,
+          formatPriceAlertMessage({
+            route: routeStr,
+            observedPrice: triggered.currentPrice,
+            previousPrice: triggered.previousPrice,
+            targetPrice: triggered.targetPrice,
+            observedAt: triggered.observedAt,
+          }),
+          {
+            link: "/price-alerts",
+            observedAt: triggered.observedAt.toISOString(),
+          }
         );
+        sentInLast24hByUser.set(triggered.userId, sentInLast24h + 1);
+
+        // Stamp the alert only after the notification exists
+        await db
+          .update(priceAlerts)
+          .set({ notifiedAt: now })
+          .where(eq(priceAlerts.id, triggered.alertId));
       } catch (notifyError) {
         console.error(
           `[Price Alerts Service] Failed to send notification for alert ${triggered.alertId}:`,
@@ -414,7 +462,11 @@ export async function checkAlerts() {
     return {
       totalChecked: activeAlerts.length,
       alertsTriggered: alertsTriggered.length,
-      alerts: alertsTriggered,
+      deferredQuietHours,
+      deferredDailyCap,
+      alerts: alertsTriggered.map(
+        ({ observedAt: _observedAt, ...rest }) => rest
+      ),
     };
   } catch (error) {
     console.error("[Price Alerts Service] Error checking alerts:", error);
