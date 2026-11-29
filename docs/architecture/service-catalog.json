@@ -5724,6 +5724,23 @@
       "replacement": null
     },
     {
+      "file": "server/services/price-alert-delivery.ts",
+      "lifecycle": "active",
+      "technicalOwner": "server/services/price-alert-delivery.ts",
+      "domain": "platform",
+      "accountableOwner": null,
+      "onCall": null,
+      "ownershipAcceptance": null,
+      "ownershipStatus": "unassigned",
+      "consumers": ["server/services/price-alerts.service.ts"],
+      "dependencies": [],
+      "tableExpressions": {
+        "reads": [],
+        "writes": []
+      },
+      "replacement": null
+    },
+    {
       "file": "server/services/price-alerts.service.ts",
       "lifecycle": "active",
       "technicalOwner": "server/services/price-alerts.service.ts",
@@ -5739,10 +5756,11 @@
       "dependencies": [
         "drizzle/schema.ts",
         "server/db.ts",
-        "server/services/notification.service.ts"
+        "server/services/notification.service.ts",
+        "server/services/price-alert-delivery.ts"
       ],
       "tableExpressions": {
-        "reads": ["airports", "flights", "priceAlerts"],
+        "reads": ["airports", "flights", "notifications", "priceAlerts"],
         "writes": ["priceAlerts"]
       },
       "replacement": null
