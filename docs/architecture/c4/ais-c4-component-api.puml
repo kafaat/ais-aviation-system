@@ -1,0 +1,67 @@
+@startuml ais-c4-component-api
+!include <C4/C4_Component>
+!pragma layout smetana
+
+title AIS Aviation System - C4 Level 3: API server components (server/, main 398c53fd)
+
+LAYOUT_WITH_LEGEND()
+
+Container(spa, "Web client", "React 19 / tRPC client", "Pages and components")
+Container(worker, "Background worker", "BullMQ / cron", "Queue consumers, scheduled jobs")
+ContainerDb(mysql, "MySQL", "Drizzle ORM, 203 tables", "")
+ContainerDb(redis, "Redis", "Cache, locks, queues", "")
+System_Ext(stripe, "Stripe", "Payments")
+System_Ext(auth, "Auth service", "FastAPI")
+System_Ext(ext, "Messaging, hotel, GDS/NDC, OpenAI gateway", "External providers")
+
+Container_Boundary(api, "API server (Express 4 + tRPC 11)") {
+  Component(core, "Core (_core)", "Express bootstrap, context, trpc.ts", "publicProcedure / protectedProcedure / adminProcedure; request context with user, tenant and trace; OpenAPI generation; Vite static serving")
+  Component(mw, "Middleware", "_core/middleware", "Security headers + CSP, blocked-IP admission, user and procedure rate limits, request id, request timeout 30s, APM/Sentry, privileged-mutation audit, agent API auth")
+  Component(appRouter, "appRouter", "server/routers.ts", "Combines 119 domain routers under /api/trpc; REST mirror /api/rest; Swagger /api/docs")
+
+  Component(rShop, "Shopping and pricing routers", "flights, multi-city, codeshare, interline, price-calendar, price-quote, price-lock, pricing, ai-pricing, fare-rules, seat-economics, inventory", "Search with batched inventory and fare-class hold reads; cache generations; AI pricing dashboard")
+  Component(rBook, "Booking and servicing routers", "bookings, manage-booking, modifications, rebooking, waitlist, group-bookings, saved-passengers, ancillary, seat-map, special-services, baggage, emd, eticket, boarding-pass, split-payments", "Create/modify/cancel, paginated booking history, order servicing with idempotent checkout claims, BCBP boarding passes")
+  Component(rPay, "Payments and finance routers", "payments, refunds, wallet, vouchers, exchange-rates, payment-history, supplier-finance, revenue-accounting, bsp-reporting, bsp-settlement, compensation", "Stripe checkout and alternate rails, split refunds, credits, EU261 preliminary rules, RET/HOT, monthly cash ledger")
+  Component(rOps, "Airport operations routers", "dcs, dcs-operations, gates, bag-drop, kiosk, biometric, apis, irops, disruptions, crew, load-planning, weight-balance, emergency-hotel, passenger-priority, weather, flight-tracking, operations", "Departure control lifecycle with transactional command receipts; gate assignments; IROPS advisory plans; crew legality engine")
+  Component(rCust, "Customer and identity routers", "auth, mfa, loyalty, family-pool, favorites, reviews, notifications, price-alerts, user-preferences, consent, gdpr, soft-delete, sms, suggestions, travel-scenarios", "Sessions and refresh rotation, TOTP MFA, miles and credit lots, GDPR export/erasure")
+  Component(rPartner, "Partner and distribution routers", "travel-agent, agent-portal, agent-governance, corporate, ndc, ndc-capabilities, gds, aviation-integrations, ibe-public, tenants", "Agent commissions, corporate approvals, NDC 21.3 message vocabulary over tRPC/JSON, GDS sync (demo), tenant scoping")
+  Component(rAdmin, "Admin, analytics and platform routers", "admin, analytics, reports, standard-reports, data-warehouse, intelligence, ai-chat, sla, metrics, health, security, rate-limit, cache, multi-region, disaster-recovery, webhooks", "Dashboards, warehouse exports with row limits and cursors, SLA observations, health and readiness, cache and failover controls")
+
+  Component(services, "Service layer", "server/services (344 modules)", "Business logic: booking-checkout, inventory-capacity, rbd-inventory, order-servicing, refunds, wallet-funding, pricing/*, payment-providers/*, dcs/*, audit, cache-generation-authority, cron, queue-v2, email, sms, gds, intelligence/gateway")
+  Component(db, "Data access", "server/db.ts + drizzle/schema.ts", "mysql2 pool, transaction helpers, tenant-scoped reads; schema source of truth; forensic read-only audits in scripts/ci")
+  Component(queue, "Queue producers", "server/queue/queues.ts", "emails, scheduled, webhook-retry queues; outbox and event_deliveries rows written in business transactions (MySQL) for exactly-once delivery")
+  Component(webhook, "Stripe webhook handler", "server/webhooks/stripe.ts", "Signature verification, stripe_events inbox, collection settlement, refund and dispute projections")
+}
+
+Rel(spa, appRouter, "tRPC / REST calls", "HTTPS")
+Rel(appRouter, mw, "Runs through", "")
+Rel(mw, core, "Builds context", "")
+Rel(appRouter, rShop, "Routes", "")
+Rel(appRouter, rBook, "Routes", "")
+Rel(appRouter, rPay, "Routes", "")
+Rel(appRouter, rOps, "Routes", "")
+Rel(appRouter, rCust, "Routes", "")
+Rel(appRouter, rPartner, "Routes", "")
+Rel(appRouter, rAdmin, "Routes", "")
+Rel(rShop, services, "Uses", "")
+Rel(rBook, services, "Uses", "")
+Rel(rPay, services, "Uses", "")
+Rel(rOps, services, "Uses", "")
+Rel(rCust, services, "Uses", "")
+Rel(rPartner, services, "Uses", "")
+Rel(rAdmin, services, "Uses", "")
+Rel(services, db, "Transactions, locks, audit rows", "Drizzle")
+Rel(services, redis, "Cache generations, rate-limit windows", "ioredis")
+Rel(services, queue, "Enqueues jobs", "")
+Rel(queue, redis, "BullMQ", "")
+Rel(worker, redis, "Consumes", "BullMQ")
+Rel(worker, db, "Writes via shared services", "")
+Rel(db, mysql, "SQL", "mysql2")
+Rel(stripe, webhook, "Events", "POST /api/stripe/webhook")
+Rel(webhook, services, "Settles collections", "")
+Rel(services, stripe, "Checkout, refunds", "HTTPS")
+Rel(rCust, auth, "Register / verify password", "HTTP, service token")
+Rel(services, ext, "Email, SMS, hotel, NDC, AI chat", "HTTPS")
+
+SHOW_LEGEND()
+@enduml

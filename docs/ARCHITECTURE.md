@@ -45,6 +45,8 @@ AIS (Aviation Information System) is a full-stack web application for flight boo
 └─────────────────────────────────────────────────────────────┘
 ```
 
+C4 diagrams of the system context, the containers and the API server components are maintained in [`docs/architecture/c4/`](architecture/c4/README.md) as PlantUML sources with rendered SVGs.
+
 ### Core Capabilities
 
 1. **Flight Management** - Search, browse, and manage flight schedules
