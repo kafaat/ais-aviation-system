@@ -73,7 +73,10 @@ export const forensicFindings = [
     owner: "payment-settlement",
     // Settlement refuses >1 history rows for an intent. Count duplicate groups,
     // not rows; NULL references and distinct intents for one purchase are valid.
-    sql: "SELECT SHA2(stripePaymentIntentId, 256) AS recordId FROM payments WHERE stripePaymentIntentId IS NOT NULL GROUP BY stripePaymentIntentId HAVING COUNT(*) > 1",
+    // Group on the raw reference first, hash outside the aggregation: MySQL 9.7
+    // ONLY_FULL_GROUP_BY rejects SHA2(column) over GROUP BY column (errno 1055,
+    // SQLSTATE 42000) while 8.0 accepts it. Same groups, same hashed identifiers.
+    sql: "SELECT SHA2(d.stripePaymentIntentId, 256) AS recordId FROM (SELECT stripePaymentIntentId FROM payments WHERE stripePaymentIntentId IS NOT NULL GROUP BY stripePaymentIntentId HAVING COUNT(*) > 1) d",
   },
   {
     id: "split_refund_under_review",
