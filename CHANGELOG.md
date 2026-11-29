@@ -2,7 +2,7 @@
 
 ## What's Changed in v1.45.3
 
-<!-- ais-release-source: 266ec5541a8634fa9fcd0b3b0aa7ac8de328bf7a -->
+<!-- ais-release-source: 84fabfdd8519e84b67c293b2668665d7d51a5546 -->
 <!-- ais-release-notes:start -->
 
 ### Bug Fixes
@@ -13,6 +13,7 @@
 
 - docs(architecture): add C4 context, container and API component diagrams (#414) (398c53fd)
 - docs(architecture): add C4 evidence map and correct unverified relationships (#415) (9ecbff72)
+- docs(pr-template): add evidence, decisions, not-verified and owner-decision sections (#417) (84fabfdd)
 
 **Full Changelog**: https://github.com/kafaat/ais-aviation-system/compare/v1.45.2...v1.45.3
 
