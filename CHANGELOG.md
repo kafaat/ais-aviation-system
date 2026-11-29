@@ -1,5 +1,25 @@
 # Changelog
 
+## What's Changed in v1.45.3
+
+<!-- ais-release-source: 266ec5541a8634fa9fcd0b3b0aa7ac8de328bf7a -->
+<!-- ais-release-notes:start -->
+
+### Bug Fixes
+
+- fix(price-alerts): neutral wording, observation time, daily cap and quiet hours (#416) (266ec554)
+
+### Documentation
+
+- docs(architecture): add C4 context, container and API component diagrams (#414) (398c53fd)
+- docs(architecture): add C4 evidence map and correct unverified relationships (#415) (9ecbff72)
+
+**Full Changelog**: https://github.com/kafaat/ais-aviation-system/compare/v1.45.2...v1.45.3
+
+<!-- ais-release-notes:end -->
+
+---
+
 ## What's Changed in v1.45.2
 
 <!-- ais-release-source: b3de65c4447d35a8f8b1eef762659adcac88ccb1 -->
