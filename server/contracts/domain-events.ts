@@ -275,6 +275,15 @@ export const eventPayloadContracts: Record<string, z.ZodType> = {
     actionsCreated: z.number().int().nonnegative(),
   }),
   "irops.notification_created": z.looseObject({ userId: id, flightId: id }),
+  // Durable delivery ledger for price alerts: counted for the per-user daily
+  // cap, so a customer clearing the notification inbox cannot reset the cap.
+  "price_alert.delivered": z.looseObject({
+    userId: id,
+    alertId: id,
+    notificationId: id,
+    observedPrice: z.number().int().nonnegative(),
+    observedAt: z.string().datetime(),
+  }),
   "irops.escalated": z.looseObject({
     level: z.enum(["low", "medium", "high", "critical"]),
   }),

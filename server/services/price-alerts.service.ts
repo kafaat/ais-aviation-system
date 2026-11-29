@@ -1,19 +1,35 @@
 import { TRPCError } from "@trpc/server";
-import { and, desc, eq, gte, sql, inArray } from "drizzle-orm";
+import { and, desc, eq, gte, isNull, lt, or, sql, inArray } from "drizzle-orm";
 import { getDb } from "../db";
 import {
   priceAlerts,
   flights,
   airports,
   notifications,
+  outbox,
+  users,
   type InsertPriceAlert,
 } from "../../drizzle/schema";
-import { createNotification } from "./notification.service";
+import { sendNotificationEmail } from "./email.service";
+import { recordEvent } from "./outbox.service";
 import {
   PRICE_ALERT_TITLE,
   decidePriceAlertDelivery,
   formatPriceAlertMessage,
+  type QuietHoursWindow,
 } from "./price-alert-delivery";
+
+/** Domain event recorded in the same transaction as every delivered alert.
+ * The outbox is append-only and not user-editable, so it is the ledger for
+ * the per-user cap; the notification inbox is not. */
+export const PRICE_ALERT_DELIVERED_EVENT = "price_alert.delivered";
+
+export interface CheckAlertsOptions {
+  /** Injected clock for tests; production uses the current time. */
+  now?: Date;
+  dailyCap?: number;
+  quietHours?: QuietHoursWindow;
+}
 
 /**
  * Create a new price alert
@@ -308,7 +324,7 @@ async function getLowestPriceForRoute(
  * Check all active alerts and update prices
  * This function should be called periodically (e.g., hourly cron job)
  */
-export async function checkAlerts() {
+export async function checkAlerts(options: CheckAlertsOptions = {}) {
   const db = await getDb();
   if (!db)
     throw new TRPCError({
@@ -376,84 +392,138 @@ export async function checkAlerts() {
       }
     }
 
-    // Deliver each triggered alert under the delivery policy: no delivery in
-    // quiet hours and at most PRICE_ALERT_DAILY_CAP per user per 24 hours.
-    // A deferred alert keeps notifiedAt unset so a later check delivers it.
+    // Deliver each triggered alert under the delivery policy. One transaction
+    // per alert: the user row is locked so concurrent runs (cron and the admin
+    // mutation) serialise per user; the cap is counted from the durable outbox
+    // ledger; the alert's notifiedAt is claimed conditionally; the notification
+    // row and the ledger event commit together or not at all. A deferred alert
+    // keeps notifiedAt unset so a later check delivers it.
     let deferredQuietHours = 0;
     let deferredDailyCap = 0;
-    const sentInLast24hByUser = new Map<number, number>();
+    let alreadyDelivered = 0;
+    const windowMs = 24 * 60 * 60 * 1000;
     for (const triggered of alertsTriggered) {
       try {
-        const now = new Date();
-        let sentInLast24h = sentInLast24hByUser.get(triggered.userId);
-        if (sentInLast24h === undefined) {
-          const [row] = await db
+        const outcome = await db.transaction(async tx => {
+          const [owner] = await tx
+            .select({ id: users.id, email: users.email })
+            .from(users)
+            .where(eq(users.id, triggered.userId))
+            .for("update");
+          if (!owner) return { kind: "no_user" as const };
+          const now = options.now ?? new Date();
+          const since = new Date(now.getTime() - windowMs);
+          const [ledger] = await tx
             .select({ total: sql<number>`count(*)`.mapWith(Number) })
-            .from(notifications)
+            .from(outbox)
             .where(
               and(
-                eq(notifications.userId, triggered.userId),
-                eq(notifications.type, "promo"),
-                eq(notifications.title, PRICE_ALERT_TITLE),
-                gte(
-                  notifications.createdAt,
-                  new Date(now.getTime() - 24 * 60 * 60 * 1000)
+                eq(outbox.aggregateType, "user"),
+                eq(outbox.aggregateId, String(triggered.userId)),
+                eq(outbox.eventType, PRICE_ALERT_DELIVERED_EVENT),
+                gte(outbox.createdAt, since)
+              )
+            );
+          const decision = decidePriceAlertDelivery({
+            now,
+            sentInLast24h: ledger?.total ?? 0,
+            dailyCap: options.dailyCap,
+            quietHours: options.quietHours,
+          });
+          if (decision !== "send") return { kind: decision };
+
+          // Claim the alert's cooldown atomically; a concurrent run that
+          // already stamped it gets no row and skips.
+          const [claim] = await tx
+            .update(priceAlerts)
+            .set({ notifiedAt: now })
+            .where(
+              and(
+                eq(priceAlerts.id, triggered.alertId),
+                eq(priceAlerts.isActive, true),
+                or(
+                  isNull(priceAlerts.notifiedAt),
+                  lt(priceAlerts.notifiedAt, since)
                 )
               )
             );
-          sentInLast24h = row?.total ?? 0;
-        }
-        const decision = decidePriceAlertDelivery({ now, sentInLast24h });
-        if (decision === "deferred_quiet_hours") {
-          deferredQuietHours += 1;
-          continue;
-        }
-        if (decision === "deferred_daily_cap") {
-          deferredDailyCap += 1;
-          continue;
-        }
+          if (claim.affectedRows !== 1)
+            return { kind: "already_delivered" as const };
 
-        // Look up airport names for the notification message
-        const [origin] = await db
-          .select({ code: airports.code, city: airports.city })
-          .from(airports)
-          .where(eq(airports.id, triggered.originId))
-          .limit(1);
-
-        const [dest] = await db
-          .select({ code: airports.code, city: airports.city })
-          .from(airports)
-          .where(eq(airports.id, triggered.destinationId))
-          .limit(1);
-
-        const routeStr = `${origin?.city || origin?.code || "Unknown"} → ${dest?.city || dest?.code || "Unknown"}`;
-
-        await createNotification(
-          triggered.userId,
-          "promo",
-          PRICE_ALERT_TITLE,
-          formatPriceAlertMessage({
+          const [origin] = await tx
+            .select({ code: airports.code, city: airports.city })
+            .from(airports)
+            .where(eq(airports.id, triggered.originId))
+            .limit(1);
+          const [dest] = await tx
+            .select({ code: airports.code, city: airports.city })
+            .from(airports)
+            .where(eq(airports.id, triggered.destinationId))
+            .limit(1);
+          const routeStr = `${origin?.city || origin?.code || "Unknown"} → ${dest?.city || dest?.code || "Unknown"}`;
+          const message = formatPriceAlertMessage({
             route: routeStr,
             observedPrice: triggered.currentPrice,
             previousPrice: triggered.previousPrice,
             targetPrice: triggered.targetPrice,
             observedAt: triggered.observedAt,
-          }),
-          {
-            link: "/price-alerts",
-            observedAt: triggered.observedAt.toISOString(),
-          }
-        );
-        sentInLast24hByUser.set(triggered.userId, sentInLast24h + 1);
+          });
+          const [inserted] = await tx.insert(notifications).values({
+            userId: triggered.userId,
+            type: "promo",
+            title: PRICE_ALERT_TITLE,
+            message,
+            data: JSON.stringify({
+              link: "/price-alerts",
+              alertId: triggered.alertId,
+              observedAt: triggered.observedAt.toISOString(),
+            }),
+            isRead: false,
+          });
+          const notificationId = inserted.insertId;
+          if (!notificationId) throw new Error("PRICE_ALERT_NOTIFICATION_ID");
+          await recordEvent(tx, {
+            aggregateType: "user",
+            aggregateId: triggered.userId,
+            eventType: PRICE_ALERT_DELIVERED_EVENT,
+            tenantId: null,
+            payload: {
+              userId: triggered.userId,
+              alertId: triggered.alertId,
+              notificationId,
+              observedPrice: triggered.currentPrice,
+              observedAt: triggered.observedAt.toISOString(),
+            },
+          });
+          return {
+            kind: "sent" as const,
+            email: owner.email,
+            message,
+            notificationId,
+          };
+        });
 
-        // Stamp the alert only after the notification exists
-        await db
-          .update(priceAlerts)
-          .set({ notifiedAt: now })
-          .where(eq(priceAlerts.id, triggered.alertId));
+        if (outcome.kind === "deferred_quiet_hours") deferredQuietHours += 1;
+        else if (outcome.kind === "deferred_daily_cap") deferredDailyCap += 1;
+        else if (outcome.kind === "already_delivered") alreadyDelivered += 1;
+        else if (outcome.kind === "sent" && outcome.email) {
+          // Same best-effort email as createNotification, after the commit.
+          try {
+            await sendNotificationEmail(
+              outcome.email,
+              PRICE_ALERT_TITLE,
+              outcome.message
+            );
+          } catch (emailError) {
+            console.error(
+              `[Price Alerts Service] Email failed for notification ${outcome.notificationId}:`,
+              emailError
+            );
+          }
+        }
       } catch (notifyError) {
         console.error(
-          `[Price Alerts Service] Failed to send notification for alert ${triggered.alertId}:`,
+          `[Price Alerts Service] Failed to deliver alert ${triggered.alertId}:`,
           notifyError
         );
       }
@@ -464,6 +534,7 @@ export async function checkAlerts() {
       alertsTriggered: alertsTriggered.length,
       deferredQuietHours,
       deferredDailyCap,
+      alreadyDelivered,
       alerts: alertsTriggered.map(
         ({ observedAt: _observedAt, ...rest }) => rest
       ),

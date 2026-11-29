@@ -90,6 +90,7 @@ export const responseContracts = {
     alertsTriggered: outputNumber,
     deferredQuietHours: outputNumber,
     deferredDailyCap: outputNumber,
+    alreadyDelivered: outputNumber,
     alerts: z.array(
       z.object({
         alertId: outputNumber,
