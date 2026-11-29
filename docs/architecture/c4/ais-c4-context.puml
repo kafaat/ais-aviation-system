@@ -1,0 +1,41 @@
+@startuml ais-c4-context
+!include <C4/C4_Context>
+!pragma layout smetana
+
+title AIS Aviation System - C4 Level 1: System Context (repository kafaat/ais-aviation-system, main 1e8fd5d0, v1.45.2)
+
+LAYOUT_WITH_LEGEND()
+
+Person(traveler, "Traveler", "Searches flights, books, pays, checks in, manages bookings, loyalty and wallet (AR/EN, RTL)")
+Person(agent, "Travel agent / Corporate user", "Agent portal, corporate accounts, group bookings, approvals")
+Person(ops, "Airline operations and admin staff", "Admin console: DCS, gates, IROPS, crew, pricing, refunds, reports, data warehouse")
+Person(station, "Station staff / kiosk / bag drop", "Departure control desk, self-service kiosk, bag-drop devices (device acceptance pending)")
+
+System(ais, "AIS Aviation System", "Flight booking and airline operations platform: search, booking, payment, e-ticket, loyalty, servicing, departure control, analytics")
+
+System_Ext(stripe, "Stripe", "Checkout sessions, payment intents, refunds, disputes; signed webhooks")
+System_Ext(altpay, "Alternate payment providers", "HyperPay (OPPWA), STC Pay; Tabby/Tamara/Moyasar adapters (acceptance blocked)")
+System_Ext(email, "Resend", "Transactional email (confirmations, reminders, GDPR)")
+System_Ext(sms, "Twilio", "SMS notifications")
+System_Ext(hotel, "Hotelbeds", "IROPS emergency hotel fulfilment (default disabled, sandbox)")
+System_Ext(gds, "GDS / NDC partners", "Amadeus, Sabre, Travelport, TravelSky, Lufthansa Group NDC (demo / certification endpoints)")
+System_Ext(authority, "Government and industry systems", "APIS authorities, BSP/DISH settlement, airport CUSS/CUPPS readers (transmission blocked / external acceptance)")
+System_Ext(obs, "Observability", "OpenTelemetry OTLP collector, Sentry, Prometheus scrape of /api/metrics")
+
+Rel(traveler, ais, "Uses", "HTTPS / React SPA, tRPC and REST")
+Rel(agent, ais, "Uses", "HTTPS / agent and corporate portals")
+Rel(ops, ais, "Operates", "HTTPS / admin console")
+Rel(station, ais, "Operates", "HTTPS / DCS desk, kiosk and bag-drop flows")
+
+Rel(ais, stripe, "Creates checkouts, refunds; verifies webhooks", "HTTPS")
+Rel(stripe, ais, "Sends payment events", "Webhook POST /api/stripe/webhook")
+Rel(ais, altpay, "Initiates and verifies collections", "HTTPS")
+Rel(ais, email, "Sends email", "HTTPS")
+Rel(ais, sms, "Sends SMS", "HTTPS")
+Rel(ais, hotel, "Quotes and books rooms", "HTTPS")
+Rel(ais, gds, "Shops, orders, synchronises", "HTTPS / NDC JSON")
+Rel(ais, authority, "Generates APIS and RET messages locally", "transport not connected")
+Rel(ais, obs, "Exports traces, errors and metrics", "OTLP / HTTPS")
+
+SHOW_LEGEND()
+@enduml
