@@ -25,6 +25,7 @@ jobs:
         image: mysql:8.0
         env:
           MYSQL_ROOT_PASSWORD: test_password
+          MYSQL_ROOT_HOST: "%"
           MYSQL_DATABASE: ais_contract_test
         ports: ["3306:3306"]
         options: >-
@@ -37,6 +38,7 @@ jobs:
           --health-cmd="redis-cli ping"
           --health-interval=5s --health-timeout=3s --health-retries=10
     env:
+      AIS_TRIGGER_POLICY_FILE: ${{ github.workspace }}/scripts/ci/fixtures/trigger-policy.mysql-root.json
       NODE_ENV: test
       AIS_DISPOSABLE_DATABASE: "true"
       DATABASE_URL: mysql://root:test_password@127.0.0.1:3306/ais_contract_test
@@ -74,6 +76,7 @@ jobs:
         image: mysql:8.0
         env:
           MYSQL_ROOT_PASSWORD: test_password
+          MYSQL_ROOT_HOST: "%"
           MYSQL_DATABASE: ais_fault_test
         ports: ["3306:3306"]
         options: >-
@@ -86,6 +89,7 @@ jobs:
           --health-cmd="redis-cli ping"
           --health-interval=5s --health-timeout=3s --health-retries=10
     env:
+      AIS_TRIGGER_POLICY_FILE: ${{ github.workspace }}/scripts/ci/fixtures/trigger-policy.mysql-root.json
       NODE_ENV: test
       AIS_DISPOSABLE_DATABASE: "true"
       DATABASE_URL: mysql://root:test_password@127.0.0.1:3306/ais_fault_test
