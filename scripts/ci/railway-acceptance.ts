@@ -47,6 +47,7 @@ import {
   type SyntheticAccount,
 } from "./railway-login-journey";
 import { waitForWeb, type WebWaitReport } from "./railway-web-wait";
+import { migrationChildEnv } from "./railway-acceptance-env";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const SYSTEM_SCHEMAS = [
@@ -422,11 +423,7 @@ async function main(): Promise<number> {
     // The application logs every pool checkout at DEBUG; at that volume the
     // platform's log shipper drops thousands of lines, and the assertion that
     // failed is the first casualty. Warnings and errors are what a report needs.
-    const migrateEnv = {
-      NODE_ENV: "test",
-      LOG_LEVEL: "warn",
-      DATABASE_URL: targetUrl.toString(),
-    };
+    const migrateEnv = migrationChildEnv(targetUrl.toString());
     let since = Date.now();
     const migrated = await run(
       "apply migration journal",
