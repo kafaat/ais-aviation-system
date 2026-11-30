@@ -53,11 +53,14 @@ jobs:
     needs: validate-target
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      AIS_TRIGGER_POLICY_FILE: ${{ github.workspace }}/scripts/ci/fixtures/trigger-policy.mysql-root.json
     services:
       mysql:
         image: mysql:8.0
         env:
           MYSQL_ROOT_PASSWORD: test_password
+          MYSQL_ROOT_HOST: "%"
           MYSQL_DATABASE: ais_preflight_smoke
         ports:
           - 3306:3306

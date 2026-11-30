@@ -1,10 +1,20 @@
 import { createHash } from "node:crypto";
 
+// Comments may separate statement keywords. Only the rejection checks use
+// this syntax; the original trigger body remains unchanged for hashing.
+const sqlGap = String.raw`(?:\s|/\*(?![!])[\s\S]*?\*/|--[^\n]*(?:\n|$)|#[^\n]*(?:\n|$))+`;
+const changesDatabase = new RegExp(
+  `^ALTER${sqlGap}(?:(?:DATABASE|SCHEMA)\\b|/\\*!)`,
+  "i"
+);
+const changesCharacterSet = new RegExp(`\\bCHARACTER${sqlGap}SET\\b`, "i");
+
 export interface Trigger {
   table: string;
   timing: string;
   event: string;
   bodyHash: string;
+  actionOrder: number;
 }
 
 export function triggerBodyHash(body: string): string {
@@ -17,12 +27,28 @@ export function triggerBodyHash(body: string): string {
 export function applyTriggerDDL(
   triggers: Record<string, Trigger>,
   sql: string
-): void {
+): string[] {
+  const created: string[] = [];
   for (const statement of sql.split("--> statement-breakpoint")) {
     const ddl = statement
-      .replace(/^(?:\s+|--[^\n]*(?:\n|$)|\/\*(?![!])[\s\S]*?\*\/)+/, "")
+      .replace(
+        /^(?:\s+|--[^\n]*(?:\n|$)|#[^\n]*(?:\n|$)|\/\*(?![!])[\s\S]*?\*\/)+/,
+        ""
+      )
       .trim()
       .replace(/;$/, "");
+    // Creation context is checked once before executing immutable migrations.
+    // Reject SQL that could change it later instead of silently blessing it.
+    if (
+      /^(?:\/\*!|USE\b)/i.test(ddl) ||
+      changesDatabase.test(ddl) ||
+      (/^SET\b/i.test(ddl) &&
+        (/\b(?:sql_mode|character_set_\w+|collation_\w+|NAMES|CHARSET)\b/i.test(
+          ddl
+        ) ||
+          changesCharacterSet.test(ddl)))
+    )
+      throw new Error("UNSUPPORTED_TRIGGER_CONTEXT_DDL");
     if (!/^(?:CREATE|DROP)\b/i.test(ddl) || !/\bTRIGGER\b/i.test(ddl)) continue;
     const create =
       /^CREATE\s+TRIGGER\s+`?(\w+)`?\s+(BEFORE|AFTER)\s+(INSERT|UPDATE|DELETE)\s+ON\s+`?(\w+)`?\s+FOR\s+EACH\s+ROW\s+([\s\S]+)$/i.exec(
@@ -46,7 +72,9 @@ export function applyTriggerDDL(
         timing: timing.toUpperCase(),
         event: event.toUpperCase(),
         bodyHash: triggerBodyHash(body),
+        actionOrder: 1,
       };
+      created.push(name);
       continue;
     }
     const drop = /^DROP\s+TRIGGER\s+(?:IF\s+EXISTS\s+)?`?(\w+)`?$/i.exec(ddl);
@@ -57,4 +85,5 @@ export function applyTriggerDDL(
     if (/^(?:CREATE\s+(?:DEFINER\s*=\s*\S+\s+)?|DROP\s+)TRIGGER\b/i.test(ddl))
       throw new Error("UNSUPPORTED_TRIGGER_DDL");
   }
+  return created;
 }
