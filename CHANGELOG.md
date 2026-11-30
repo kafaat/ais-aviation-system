@@ -1,5 +1,32 @@
 # Changelog
 
+## What's Changed in v1.45.5
+
+<!-- ais-release-source: 49c25d7f66325bd8e5d09482465fbd3fbc2d69e9 -->
+<!-- ais-release-notes:start -->
+
+### Bug Fixes
+
+- fix(ci): forward the trigger execution policy to the acceptance migration child (#425) (49c25d7f)
+
+### Maintenance
+
+- build(db): verify stored trigger execution context against an explicit policy (8417c1d0)
+- build(db): replace a non-null assertion in the migration acceptance fixture (d00746fa)
+
+### Other Changes
+
+- Merge branch 'main' into claude/trigger-execution-context-405 (f7c44ae4)
+- Merge branch 'main' into claude/trigger-execution-context-405 (cc9595dc)
+- Merge branch 'main' into claude/trigger-execution-context-405 (0489ba62)
+- Merge pull request #408 from kafaat/claude/trigger-execution-context-405 (4b54a496)
+
+**Full Changelog**: https://github.com/kafaat/ais-aviation-system/compare/v1.45.4...v1.45.5
+
+<!-- ais-release-notes:end -->
+
+---
+
 ## What's Changed in v1.45.4
 
 <!-- ais-release-source: 5be98ef7461dafbfd35208ba4f535d2e4656db52 -->
