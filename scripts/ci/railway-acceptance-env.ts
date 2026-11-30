@@ -4,6 +4,15 @@
  * environment on purpose; this module lists exactly what crosses the boundary.
  */
 
+/**
+ * Collation of the disposable acceptance database. It must equal the default
+ * collation of the real staging and CI databases (utf8mb4_0900_ai_ci), because
+ * the trigger execution-context policy records the database collation and the
+ * migrator refuses to create the financial triggers in any other context.
+ */
+export const ACCEPTANCE_DATABASE_COLLATION = "utf8mb4_0900_ai_ci";
+export const ACCEPTANCE_DATABASE_CHARSET = "utf8mb4";
+
 export interface MigrationChildEnv extends Record<string, string> {
   NODE_ENV: "test";
   LOG_LEVEL: "warn";

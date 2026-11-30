@@ -47,7 +47,11 @@ import {
   type SyntheticAccount,
 } from "./railway-login-journey";
 import { waitForWeb, type WebWaitReport } from "./railway-web-wait";
-import { migrationChildEnv } from "./railway-acceptance-env";
+import {
+  ACCEPTANCE_DATABASE_CHARSET,
+  ACCEPTANCE_DATABASE_COLLATION,
+  migrationChildEnv,
+} from "./railway-acceptance-env";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const SYSTEM_SCHEMAS = [
@@ -417,7 +421,7 @@ async function main(): Promise<number> {
     // The identifier passed the strict regex, so interpolation is safe.
     await admin.query(`DROP DATABASE IF EXISTS \`${databaseName}\``);
     await admin.query(
-      `CREATE DATABASE \`${databaseName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+      `CREATE DATABASE \`${databaseName}\` CHARACTER SET ${ACCEPTANCE_DATABASE_CHARSET} COLLATE ${ACCEPTANCE_DATABASE_COLLATION}`
     );
 
     // The application logs every pool checkout at DEBUG; at that volume the
