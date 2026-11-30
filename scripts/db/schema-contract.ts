@@ -50,6 +50,7 @@ export interface Migration {
   tag: string;
   when: number;
   hash: string;
+  createdTriggers: string[];
   snapshot: Snapshot;
 }
 export interface TableContract {
@@ -119,11 +120,12 @@ export function readHistory(root = "drizzle"): Migration[] {
     previousId = snapshot.id;
     previousTime = e.when;
     const file = readFileSync(join(root, `${e.tag}.sql`));
-    applyTriggerDDL(triggers, file.toString("utf8"));
+    const createdTriggers = applyTriggerDDL(triggers, file.toString("utf8"));
     snapshot.triggers = { ...triggers };
     return {
       ...e,
       snapshot,
+      createdTriggers,
       hash: createHash("sha256").update(file).digest("hex"),
     };
   });
@@ -278,17 +280,23 @@ export async function readDatabaseContract(
     index.columns.push(i.COLUMN_NAME);
   }
   const [triggers] = await connection.query<RowDataPacket[]>(
-    "SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() ORDER BY TRIGGER_NAME"
+    "SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTION_STATEMENT, ACTION_ORDER FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() ORDER BY TRIGGER_NAME"
   );
   for (const row of triggers) {
     const table = result[row.EVENT_OBJECT_TABLE];
     if (!table)
       throw new Error(`UNSUPPORTED_DATABASE_TRIGGER: ${row.TRIGGER_NAME}`);
+    const actionOrder = Number(row.ACTION_ORDER);
+    if (!Number.isSafeInteger(actionOrder) || actionOrder < 1)
+      throw new Error(
+        `UNSUPPORTED_DATABASE_TRIGGER_ORDER: ${row.TRIGGER_NAME}`
+      );
     (table.triggers ??= {})[row.TRIGGER_NAME] = {
       table: row.EVENT_OBJECT_TABLE,
       timing: row.ACTION_TIMING,
       event: row.EVENT_MANIPULATION,
       bodyHash: triggerBodyHash(row.ACTION_STATEMENT),
+      actionOrder,
     };
   }
   const [constraints] = await connection.query<RowDataPacket[]>(
