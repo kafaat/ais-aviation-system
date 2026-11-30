@@ -6,6 +6,20 @@ import {
   snapshotContract,
 } from "../../scripts/db/schema-contract";
 
+// This suite isolates adoption's data guards. Execution-context failures are
+// covered independently by trigger-execution-context and native acceptance.
+vi.mock("../../scripts/db/trigger-execution-context", async importOriginal => {
+  const real =
+    await importOriginal<
+      typeof import("../../scripts/db/trigger-execution-context")
+    >();
+  return {
+    ...real,
+    loadTriggerExecutionPolicy: () => ({}),
+    assertTriggerExecutionContext: async () => {},
+  };
+});
+
 vi.mock("../../scripts/db/schema-contract", async importOriginal => {
   const real =
     await importOriginal<typeof import("../../scripts/db/schema-contract")>();
