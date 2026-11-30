@@ -1,5 +1,20 @@
 # Changelog
 
+## What's Changed in v1.45.4
+
+<!-- ais-release-source: 5be98ef7461dafbfd35208ba4f535d2e4656db52 -->
+<!-- ais-release-notes:start -->
+
+### Bug Fixes
+
+- fix(audit): enforce purchaser authority and repair passenger and deployment contracts (#407) (5be98ef7)
+
+**Full Changelog**: https://github.com/kafaat/ais-aviation-system/compare/v1.45.3...v1.45.4
+
+<!-- ais-release-notes:end -->
+
+---
+
 ## What's Changed in v1.45.3
 
 <!-- ais-release-source: 84fabfdd8519e84b67c293b2668665d7d51a5546 -->
