@@ -2,12 +2,13 @@
 
 ## What's Changed in v1.45.5
 
-<!-- ais-release-source: 49c25d7f66325bd8e5d09482465fbd3fbc2d69e9 -->
+<!-- ais-release-source: 39b6b2773c4a998596ebd00f42df81a79370b654 -->
 <!-- ais-release-notes:start -->
 
 ### Bug Fixes
 
 - fix(ci): forward the trigger execution policy to the acceptance migration child (#425) (49c25d7f)
+- fix(ci): create the acceptance database in the collation the trigger policy records (#427) (39b6b277)
 
 ### Maintenance
 
