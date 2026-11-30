@@ -18,8 +18,20 @@ import {
   type Migration,
 } from "./schema-contract";
 import { assertSnapshotMatchesSchema } from "./snapshot-check";
+import {
+  assertTriggerCreationContext,
+  assertTriggerExecutionContext,
+  loadTriggerExecutionPolicy,
+  triggerVerificationScope,
+  type TriggerExecutionPolicy,
+} from "./trigger-execution-context";
 
 export type MigrationCommand = "migrate" | "preflight" | "verify" | "baseline";
+
+const triggerNames = (contract: Contract): string[] =>
+  Object.values(contract)
+    .flatMap(table => Object.keys(table.triggers ?? {}))
+    .sort();
 
 // Schema equality cannot prove that the financial backfill was applied. An
 // unjournaled database with active legacy balances or unmarked paid bookings
@@ -68,7 +80,8 @@ export async function adoptJournal(
   history: Migration[],
   applied: number,
   actual: Contract,
-  target: Contract
+  target: Contract,
+  policy?: TriggerExecutionPolicy
 ): Promise<void> {
   if (applied !== 0)
     throw new Error(
@@ -80,6 +93,10 @@ export async function adoptJournal(
       `BASELINE_SCHEMA_MISMATCH: no DDL executed; the database must already match the final snapshot exactly\n${gaps.join("\n")}`
     );
   await assertBaselineDataReady(connection, target);
+  const names = triggerNames(target);
+  const executionPolicy = policy ?? loadTriggerExecutionPolicy(names);
+  if (names.length)
+    await assertTriggerExecutionContext(connection, names, executionPolicy);
   // MySQL commits implicitly on DDL, so the journal table is created before the
   // transaction opens. An empty journal table is indistinguishable from none:
   // appliedMigrationCount reads zero rows, so a rolled-back attempt stays
@@ -114,6 +131,8 @@ export async function adoptJournal(
     if (after.length)
       throw new Error(`BASELINE_RESULT_DRIFT:\n${after.join("\n")}`);
     await assertBaselineDataReady(connection, target);
+    if (names.length)
+      await assertTriggerExecutionContext(connection, names, executionPolicy);
     await connection.commit();
     console.info(
       JSON.stringify({
@@ -121,6 +140,9 @@ export async function adoptJournal(
         adopted,
         tables: Object.keys(target).length,
         result: "PASS",
+        triggerVerification: names.length
+          ? triggerVerificationScope
+          : "NOT_APPLICABLE",
       })
     );
   } catch (error) {
@@ -160,17 +182,25 @@ export async function runMigration(
       );
     lockName = requestedLock;
     const applied = await appliedMigrationCount(connection, history);
-    const actual = await readDatabaseContract(connection);
     const target = snapshotContract(latest.snapshot);
-    // Adoption is evaluated before the drift guard: an unjournaled database is
-    // entirely "drift" by definition, so the guard below can never see it.
-    if (command === "baseline") {
-      await adoptJournal(connection, history, applied, actual, target);
-      return;
-    }
     const expected = applied
       ? snapshotContract(history[applied - 1].snapshot)
       : {};
+    const names = triggerNames(expected);
+    const pendingCreations = history
+      .slice(applied)
+      .flatMap(m => m.createdTriggers);
+    // An unconfigured verifier must not fall back to body-only assurance.
+    const policy = loadTriggerExecutionPolicy([
+      ...new Set([...names, ...pendingCreations, ...triggerNames(target)]),
+    ]);
+    const actual = await readDatabaseContract(connection);
+    // Adoption is evaluated before the drift guard: an unjournaled database is
+    // entirely "drift" by definition, so the guard below can never see it.
+    if (command === "baseline") {
+      await adoptJournal(connection, history, applied, actual, target, policy);
+      return;
+    }
     const drift = differences(expected, actual);
     if (drift.length)
       throw new Error(
@@ -178,6 +208,10 @@ export async function runMigration(
       );
     if (command === "verify" && applied !== history.length)
       throw new Error(`MIGRATIONS_PENDING: ${history.length - applied}`);
+    if (names.length)
+      await assertTriggerExecutionContext(connection, names, policy);
+    if (command === "migrate" || command === "preflight")
+      await assertTriggerCreationContext(connection, pendingCreations, policy);
     await assertDataCompatible(connection, actual, target);
     console.info(
       JSON.stringify({
@@ -187,6 +221,9 @@ export async function runMigration(
         actualTables: Object.keys(actual).length,
         targetTables: Object.keys(target).length,
         preflight: "PASS",
+        triggerVerification: names.length
+          ? triggerVerificationScope
+          : "NOT_APPLICABLE",
       })
     );
     if (command !== "migrate") return;
@@ -196,11 +233,17 @@ export async function runMigration(
     const after = differences(target, await readDatabaseContract(connection));
     if (after.length)
       throw new Error(`MIGRATION_RESULT_DRIFT:\n${after.join("\n")}`);
+    const finalNames = triggerNames(target);
+    if (finalNames.length)
+      await assertTriggerExecutionContext(connection, finalNames, policy);
     console.info(
       JSON.stringify({
         result: "PASS",
         applied: history.length,
         tables: Object.keys(target).length,
+        triggerVerification: finalNames.length
+          ? triggerVerificationScope
+          : "NOT_APPLICABLE",
       })
     );
   } finally {
