@@ -1007,7 +1007,6 @@ jobs:
             VERSION=${{ needs.build.outputs.version }}
 
       - name: Build and push migrator image (for database migrations)
-        id: build-migrator
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -1021,7 +1020,6 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Build and push auth service image
-        id: build-auth
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ./auth-service
@@ -1047,7 +1045,6 @@ jobs:
           retention-days: 30
 
       - name: Scan Docker image for vulnerabilities
-        if: ${{ !cancelled() && steps.build-push.outcome == 'success' }}
         uses: aquasecurity/trivy-action@d2a0b60797ff03db6132bd4e2b293f9b37081297 # master
         with:
           image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ needs.build.outputs.sha_short }}
@@ -1056,7 +1053,6 @@ jobs:
           severity: "CRITICAL,HIGH"
 
       - name: Scan migrator image for vulnerabilities
-        if: ${{ !cancelled() && steps.build-migrator.outcome == 'success' }}
         uses: aquasecurity/trivy-action@d2a0b60797ff03db6132bd4e2b293f9b37081297 # master
         with:
           image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}-migrator:sha-${{ needs.build.outputs.sha_short }}
@@ -1065,7 +1061,6 @@ jobs:
           severity: "CRITICAL,HIGH"
 
       - name: Scan auth service image for vulnerabilities
-        if: ${{ !cancelled() && steps.build-auth.outcome == 'success' }}
         uses: aquasecurity/trivy-action@d2a0b60797ff03db6132bd4e2b293f9b37081297 # master
         with:
           image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}-auth:sha-${{ needs.build.outputs.sha_short }}

@@ -34,18 +34,17 @@ class DockerCachePolicy(unittest.TestCase):
                 self.assertIn("pull: true", build)
                 self.assertIn(cache_policy, build)
 
-    def test_each_published_image_scan_is_independent_and_blocking(self):
-        for name, build_id in (
-            ("Scan Docker image for vulnerabilities", "build-push"),
-            ("Scan migrator image for vulnerabilities", "build-migrator"),
-            ("Scan auth service image for vulnerabilities", "build-auth"),
+    def test_each_published_image_scan_is_unconditional_and_blocking(self):
+        for name in (
+            "Scan Docker image for vulnerabilities",
+            "Scan migrator image for vulnerabilities",
+            "Scan auth service image for vulnerabilities",
         ):
             with self.subTest(name=name):
                 scan = step(self.publish, name)
-                self.assertIn(f"!cancelled() && steps.{build_id}.outcome == 'success'", scan)
                 self.assertIn('exit-code: "1"', scan)
                 self.assertIn('severity: "CRITICAL,HIGH"', scan)
-                self.assertNotIn("continue-on-error", scan)
+                self.assertNotRegex(scan, r"(?m)^ {8}(?:continue-on-error|if):")
 
     def test_no_push_validation_uses_same_refresh_policy(self):
         self.assertIn("docker buildx build --load --pull --no-cache-filter base", self.smoke)
