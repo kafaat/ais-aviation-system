@@ -1,5 +1,20 @@
 # Changelog
 
+## What's Changed in v1.45.6
+
+<!-- ais-release-source: 80552c85d1fbc748dc7ccdbc957f0a1e9d213737 -->
+<!-- ais-release-notes:start -->
+
+### Bug Fixes
+
+- fix(ci): unblock aviation dependency checks (#428) (80552c85)
+
+**Full Changelog**: https://github.com/kafaat/ais-aviation-system/compare/v1.45.5...v1.45.6
+
+<!-- ais-release-notes:end -->
+
+---
+
 ## What's Changed in v1.45.5
 
 <!-- ais-release-source: 39b6b2773c4a998596ebd00f42df81a79370b654 -->
