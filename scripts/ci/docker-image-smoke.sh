@@ -20,7 +20,8 @@ trap cleanup EXIT
 git rev-parse HEAD | tee "$evidence_dir/source-sha.txt"
 docker version > "$evidence_dir/docker-version.txt"
 for target in runner migrator; do
-  docker build --pull --progress=plain --file Dockerfile.prod \
+  # Match the publishing workflow: refresh security packages even on a warm builder.
+  docker buildx build --load --pull --no-cache-filter base --progress=plain --file Dockerfile.prod \
     --target "$target" --tag "ais-build-check:$target" . \
     2>&1 | tee "$evidence_dir/build-$target.log"
   docker image inspect "ais-build-check:$target" > "$evidence_dir/image-$target.json"
