@@ -507,7 +507,7 @@ test("cash cancellation displays the retained fee and the native refund receipt 
     tier: "medium",
     refundPercentage: 50,
   });
-  expect(fee.refundAmount).toBe(Math.round(booking.totalAmount / 2));
+  expect(fee.cancellationFee).toBe(Math.round(booking.totalAmount / 2));
   expect(fee.cancellationFee + fee.refundAmount).toBe(booking.totalAmount);
   const dialog = await cancelDialog(page, booking.bookingReference);
   await expect(
@@ -843,7 +843,7 @@ test("split cancellation fulfills both original payers and preserves fees and op
   const quote = before.quote;
   if (!quote) throw new Error("Native split cancellation quote missing");
   expect(quote.refundPercentage).toBe(50);
-  expect(quote.refundAmount).toBe(Math.round(booking.totalAmount / 2));
+  expect(quote.cancellationFee).toBe(Math.round(booking.totalAmount / 2));
   expect(quote.cancellationFee + quote.refundAmount).toBe(booking.totalAmount);
   expect(quote.items.reduce((sum, item) => sum + item.refundAmount, 0)).toBe(
     quote.refundAmount
