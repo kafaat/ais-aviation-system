@@ -1,5 +1,44 @@
 # Changelog
 
+## What's Changed in v1.45.6
+
+<!-- ais-release-source: da2deb9bc7dc519c4555b3c5fa0482a3dc15f6be -->
+<!-- ais-release-notes:start -->
+
+### Bug Fixes
+
+- fix(ci): unblock aviation dependency checks (#428) (80552c85)
+
+### Maintenance
+
+- chore(deps): bump httpx in /auth-service in the auth-compatible group (5fbefaec)
+- chore(deps): bump the contracts-compatible group (b3f4a849)
+- chore(ci): bump the actions-compatible group with 4 updates (27038cd9)
+- chore(deps): bump the npm-compatible group with 8 updates (d437d381)
+
+### Other Changes
+
+- Merge branch 'main' into dependabot/pip/auth-service/auth-compatible-47884bf3ac (a9ba9f5f)
+- Merge branch 'main' into dependabot/pip/scripts/contracts/contracts-compatible-8e1f7253f7 (32172366)
+- Merge branch 'main' into dependabot/github_actions/actions-compatible-2d491a600c (666e0365)
+- Merge branch 'main' into dependabot/npm_and_yarn/npm-compatible-9a5478293e (7eb6ebb5)
+- Merge branch 'main' into dependabot/pip/scripts/contracts/contracts-compatible-8e1f7253f7 (7c2f0004)
+- Merge branch 'main' into dependabot/github_actions/actions-compatible-2d491a600c (b9fcaaea)
+- Merge branch 'main' into dependabot/pip/auth-service/auth-compatible-47884bf3ac (9c39e807)
+- Merge branch 'main' into dependabot/npm_and_yarn/npm-compatible-9a5478293e (21c5a907)
+- Merge branch 'main' into dependabot/npm_and_yarn/npm-compatible-9a5478293e (0a703d97)
+- Merge branch 'main' into dependabot/github_actions/actions-compatible-2d491a600c (809eda24)
+- Merge branch 'main' into dependabot/pip/scripts/contracts/contracts-compatible-8e1f7253f7 (558aa8bf)
+- Merge branch 'main' into dependabot/pip/auth-service/auth-compatible-47884bf3ac (de85d7f2)
+- Merge remote-tracking branches 'origin/pr/421', 'origin/pr/422', 'origin/pr/423' and 'origin/pr/424' into codex/ais-dependabot-integration (7386735d)
+- Merge pull request #429 from kafaat/codex/ais-dependabot-integration (da2deb9b)
+
+**Full Changelog**: https://github.com/kafaat/ais-aviation-system/compare/v1.45.5...v1.45.6
+
+<!-- ais-release-notes:end -->
+
+---
+
 ## What's Changed in v1.45.5
 
 <!-- ais-release-source: 39b6b2773c4a998596ebd00f42df81a79370b654 -->
