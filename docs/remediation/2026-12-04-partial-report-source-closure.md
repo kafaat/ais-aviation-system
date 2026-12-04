@@ -80,6 +80,14 @@
 - أثبت فحص الترحيل الوصول إلى 83 ترحيلًا و204 جداول، وحفظ البيانات وإعادة التشغيل، ورفض اختلاف المخطط والمشغلات. قُتل برنامج القبول محليًا بإشارة SIGKILL قبل اكتمال جميع مراحله؛ لا تُعد البوابة الكاملة ناجحة بناءً على المراحل التي اكتملت.
 - فحص TypeScript العام تجاوز ذاكرة بيئة التنفيذ المحلية. لا يعادل ذلك نجاح `pnpm check`؛ يبقى حكمه لنتيجة مكتملة على نفس شجرة التغيير.
 
+### عائق CI المؤكد
+
+رُفعت الشيفرة في [طلب الدمج المسودة #432](https://github.com/kafaat/ais-aviation-system/pull/432)، بالالتزام `70ea85b316e98f9f63f9b5c8974d541df2c8cb83` وشجرة الملفات `b777458dc940cd618dfa7cdffd3460ced45c2c5a`. تحقق رفع الملفات بمطابقة هذه الشجرة مع النسخة المحلية. أعادت واجهة GitHub صفر تشغيلات وصفر فحوص لهذا الالتزام.
+
+بتاريخ 2026-12-04، أظهرت [صفحة CI/CD Pipeline](https://github.com/kafaat/ais-aviation-system/actions/workflows/ci-cd.yml) الرسالة: **“GitHub Actions is currently disabled for your account.”** مع توجيه إلى دعم GitHub. تعريفَا CI/CD Pipeline وProduction Gates ما زالا `active`؛ العائق الظاهر على مستوى الحساب. لا توجد نتيجة CI ناجحة لهذا التغيير، ولا يعني عدم بدء الفحص أنه اجتاز البوابة.
+
+يلزم استعادة تشغيل Actions ثم تشغيل الفحوص على رأس طلب الدمج الحالي، أو إتمام الفحوص نفسها في بيئة تنفيذ معتمدة كافية الموارد. يظل فحص الأنواع الكامل وقبول الترحيلات الكامل غير محسومين حتى تُحفظ نتيجة مكتملة. لا تمنح هذه الدفعة إذن دمج أو نشر، ولا تغير حماية الفرع أو حالة القبول التشغيلي.
+
 المراجع التنفيذية الأساسية: `standard-report-ancillary-source.ts` و`standard-report-coupon-history.ts` و`standard-report-closure-mysql.test.ts`. أضيف الاختبار الأصلي الجديد إلى بوابة Production Gates، وأضيفت المشغلات الخمسة إلى سياسة CI الصريحة.
 
 [^temporal]: Christian S. Jensen and David B. Lomet, [Transaction Timestamping in (Temporal) Databases](https://www.microsoft.com/en-us/research/publication/transaction-timestamping-in-temporal-databases/), VLDB 2001.

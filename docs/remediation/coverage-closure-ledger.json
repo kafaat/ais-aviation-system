@@ -1268,7 +1268,15 @@
         "report_ids": [59, 60, 62, 63, 71, 90, 94, 96],
         "availability_promotions": 0,
         "production_activation": "not_performed",
-        "history_time_basis": "database_statement_observation_not_commit_or_external_effective_time"
+        "history_time_basis": "database_statement_observation_not_commit_or_external_effective_time",
+        "pull_request": "https://github.com/kafaat/ais-aviation-system/pull/432",
+        "implementation_sha": "70ea85b316e98f9f63f9b5c8974d541df2c8cb83",
+        "ci_state": "not_started_github_actions_account_disabled",
+        "remaining_validation": [
+          "Full TypeScript check: local process exceeded available resources; no completed result.",
+          "Full migration acceptance: local process was killed before all stages completed; no completed result.",
+          "Required CI gates on the current pull request head after the account-level Actions block is resolved."
+        ]
       }
     },
     {
