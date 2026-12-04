@@ -7402,6 +7402,63 @@ export const ticketCoupons = mysqlTable(
   })
 );
 
+/** Local coupon observations, captured transactionally by database triggers.
+ * No backfill is inferred for legacy coupons. Direct event updates/deletes are
+ * rejected; a parent coupon purge cascades under the existing erasure policy. */
+export const ticketCouponHistory = mysqlTable(
+  "ticket_coupon_history",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    couponId: int("couponId").notNull(),
+    tenantId: int("tenantId"),
+    bookingId: int("bookingId").notNull(),
+    passengerId: int("passengerId").notNull(),
+    flightId: int("flightId").notNull(),
+    ticketNumber: varchar("ticketNumber", { length: 13 }).notNull(),
+    couponNumber: int("couponNumber").notNull(),
+    eventKind: mysqlEnum("eventKind", ["created", "transition"]).notNull(),
+    previousStatus: mysqlEnum("previousStatus", [
+      "O",
+      "C",
+      "F",
+      "R",
+      "E",
+      "V",
+      "unverified",
+      "S",
+    ]),
+    status: mysqlEnum("status", [
+      "O",
+      "C",
+      "F",
+      "R",
+      "E",
+      "V",
+      "unverified",
+      "S",
+    ]).notNull(),
+    previousFlightId: int("previousFlightId"),
+    observedAt: timestamp("observedAt", { fsp: 3 }).defaultNow().notNull(),
+  },
+  table => ({
+    couponTime: index("ticket_coupon_history_coupon_time").on(
+      table.couponId,
+      table.observedAt,
+      table.id
+    ),
+    tenantTime: index("ticket_coupon_history_tenant_time").on(
+      table.tenantId,
+      table.observedAt,
+      table.id
+    ),
+    bookingTime: index("ticket_coupon_history_booking_time").on(
+      table.bookingId,
+      table.observedAt,
+      table.id
+    ),
+  })
+);
+
 // The profile row serializes changes for one external supplier within one airline.
 export const supplierBankProfiles = mysqlTable(
   "supplier_bank_profiles",

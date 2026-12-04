@@ -337,6 +337,53 @@ async function save(name = "Morning payments") {
 }
 
 describe("standard report workspace", () => {
+  it("submits an optional UTC history cutoff without substituting current state", async () => {
+    handlers["standardReports.catalog"] = () => [
+      ...definitions,
+      {
+        id: 94,
+        title: "Ticket Status",
+        category: "finance",
+        availability: "partial",
+        description: "Last retained local observation at a UTC cutoff.",
+        limitations: ["States before capture remain unknown."],
+        filters: ["startDate", "endDate", "asOf"],
+      },
+    ];
+    visit();
+    fireEvent.click(await screen.findByTestId("standard-report-option-94"));
+    const cutoff = screen.getByLabelText("Status at end of day (UTC)");
+    expect(cutoff).toHaveAttribute("type", "date");
+    expect(cutoff).toHaveValue("");
+    fireEvent.change(screen.getByLabelText("Start date (UTC)"), {
+      target: { value: "2026-10-01" },
+    });
+    fireEvent.change(screen.getByLabelText("End date (UTC)"), {
+      target: { value: "2026-10-31" },
+    });
+    fireEvent.change(cutoff, { target: { value: "2026-10-05" } });
+    await preview();
+    expect(
+      calls.find(call => call.path === "standardReports.run")?.input
+    ).toMatchObject({
+      reportId: 94,
+      filters: {
+        asOf: "2026-10-05",
+        startDate: "2026-10-01",
+        endDate: "2026-10-31",
+      },
+    });
+    fireEvent.change(screen.getByLabelText("Report name"), {
+      target: { value: "Historical states" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save report" }));
+    await screen.findByTestId("standard-template-30");
+    expect(
+      calls.find(call => call.path === "standardReports.saveTemplate")?.input
+        .template.filters.asOf
+    ).toBe("2026-10-05");
+  });
+
   it.each([
     { id: 1, role: "user", tenantId: 101, email: null },
     { id: 1, role: "support", tenantId: 101, email: null },

@@ -575,6 +575,13 @@
       "when": 1795834385183,
       "tag": "0081_chat_pending_turn",
       "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "5",
+      "when": 1796407465714,
+      "tag": "0082_coupon_reporting_history",
+      "breakpoints": true
     }
   ]
 }

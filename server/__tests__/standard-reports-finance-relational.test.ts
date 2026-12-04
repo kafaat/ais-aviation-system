@@ -597,11 +597,71 @@ describe("standard finance reports over actual relational SQL", () => {
     expect(report!.rows[0]).toMatchObject({
       itemId: 1,
       totalPriceMinor: 1500,
+      currency: null,
+      sourceComponentId: null,
+      valueSourceState: "missing_source",
       status: "refunded",
       fundingKind: "internal_booking",
       fundingReference: "ledger:1001",
       excessClassification: null,
       officeId: null,
+    });
+  });
+
+  it("derives baggage sale currency from a unique purchase source and rejects foreign passengers", async () => {
+    insert(ancillaryServices, {
+      id: 1,
+      code: "BAG",
+      name: "Bag",
+      category: "baggage",
+      currency: "USD",
+    });
+    const purchase = {
+      bookingId: 1,
+      passengerId: 1,
+      ancillaryServiceId: 1,
+      quantity: 1,
+      unitPrice: 1500,
+      totalPrice: 1500,
+      status: "active",
+      fundedAt: "2026-10-10 12:00:00",
+    };
+    insert(bookingAncillaries, { id: 1, ...purchase });
+    insert(bookingAncillaries, { id: 2, ...purchase, passengerId: 3 });
+    insert(
+      bookingFareComponents,
+      component(900, {
+        componentType: "ancillary",
+        source: "ancillary_catalog",
+        sourceReference: "1",
+        amount: 1500,
+        currency: "EUR",
+      })
+    );
+    for (const scope of [financeScope, { userId: 9001 }]) {
+      const report = await getFinanceStandardReport(71, october, scope);
+      expect(report!.rows).toHaveLength(1);
+      expect(report!.rows[0]).toMatchObject({
+        itemId: 1,
+        currency: "EUR",
+        sourceComponentId: 900,
+        valueSourceState: "matched",
+      });
+    }
+    insert(
+      bookingFareComponents,
+      component(901, {
+        componentType: "ancillary",
+        source: "ancillary_catalog",
+        sourceReference: "1",
+        amount: 1500,
+        currency: "EUR",
+      })
+    );
+    const duplicate = await getFinanceStandardReport(71, october, financeScope);
+    expect(duplicate!.rows[0]).toMatchObject({
+      currency: null,
+      valueSourceState: "ambiguous_source",
     });
   });
 

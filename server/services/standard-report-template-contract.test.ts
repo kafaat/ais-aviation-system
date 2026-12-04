@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   reportTemplateInputSchema,
   responseContracts,
+  standardReportFiltersSchema,
 } from "../contracts/standard-reports";
 import type { standardReportTemplates } from "../../drizzle/schema";
 
@@ -114,6 +115,26 @@ beforeEach(() => {
 
 /** Real service + strict transport contracts; only database I/O and report source are substituted. */
 describe("saved report template response boundaries", () => {
+  it("preserves the explicit coupon cutoff in strict request and saved-template contracts", () => {
+    const template = reportTemplateInputSchema.parse({
+      ...input(),
+      reportId: 94,
+      filters: { ...input().filters, asOf: "2026-11-03" },
+    });
+    expect(template.filters.asOf).toBe("2026-11-03");
+    expect(
+      responseContracts.saveTemplate.parse({ ...publicTemplate(), ...template })
+        .filters.asOf
+    ).toBe("2026-11-03");
+    expect(
+      standardReportFiltersSchema.safeParse({ asOf: "2026-02-30" }).success
+    ).toBe(false);
+    expect(
+      standardReportFiltersSchema.safeParse({ asOf: "2026-11-03T00:00:00Z" })
+        .success
+    ).toBe(false);
+  });
+
   it("creates a template whose full stored row is accepted as a public response without ownership fields", async () => {
     reads = [[{ total: 0 }], [persistedTemplate()]];
     const saved = await saveStandardReportTemplate(owner, 101, input());

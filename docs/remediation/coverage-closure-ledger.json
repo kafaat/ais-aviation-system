@@ -1244,9 +1244,12 @@
         "server/__tests__/standard-reports-ops-mysql.test.ts",
         "server/__tests__/standard-reports-finance-mysql.test.ts",
         "e2e/standard-reports.spec.ts",
-        "server/__tests__/standard-reports-available-mysql.test.ts"
+        "server/__tests__/standard-reports-available-mysql.test.ts",
+        "server/__tests__/standard-report-closure-mysql.test.ts",
+        "server/services/standard-reports-commercial.test.ts",
+        "server/__tests__/standard-reports-finance-relational.test.ts"
       ],
-      "followup_state": "available_36_matrix_passed_nonavailable_sources_remaining",
+      "followup_state": "local_purchase_currency_and_coupon_observation_sources_added_acceptance_pending",
       "remaining_acceptance": [
         "The 35 partial reports still require their documented missing data, dimensions or history and independent closure conditions before promotion.",
         "The 28 blocked reports still require authoritative sources or external acceptance receipts, followed by implementation and acceptance. Preserve explicit refusal until then."
@@ -1254,7 +1257,19 @@
       "previous_followup_evidence": "docs/remediation/2026-11-05-gap-acceptance-followup.md",
       "local_receipts": ["cap/handoff.json", "cap/executed-matrix.json"],
       "local_observation": "109/109 native cases passed: 36 reports times golden API/CSV, tenant, period-or-refusal cells, plus one catalog-match assertion. API is the actual tRPC createCaller rather than HTTP transport; CSV is independently parsed. Twenty-two definitions support period boundaries and fourteen reject unsupported period input; the currency catalog retains its documented shared scope.",
-      "decision": "docs/decisions/2026-11-10-gap-closure-decisions.md section 3: product_scope dimension added to the catalog; the owner classified all 99 reports on 2026-11-15 (#349: 55 required, 17 planned, 22 optional, 5 out_of_scope); availability flags unchanged; first sources: sales-office assignments, document-validity policy, GDS receipts."
+      "decision": "docs/decisions/2026-11-10-gap-closure-decisions.md section 3: product_scope dimension added to the catalog; the owner classified all 99 reports on 2026-11-15 (#349: 55 required, 17 planned, 22 optional, 5 out_of_scope); availability flags unchanged; first sources: sales-office assignments, document-validity policy, GDS receipts.",
+      "additional_evidence": [
+        "docs/remediation/2026-12-04-partial-report-source-closure.md",
+        "docs/remediation/2026-12-04-report-source-matrix.json"
+      ],
+      "local_source_progress": {
+        "date": "2026-12-04",
+        "base_sha": "933c7efbed638104b30646274b651f7b32851bb5",
+        "report_ids": [59, 60, 62, 63, 71, 90, 94, 96],
+        "availability_promotions": 0,
+        "production_activation": "not_performed",
+        "history_time_basis": "database_statement_observation_not_commit_or_external_effective_time"
+      }
     },
     {
       "id": "UI-M01",

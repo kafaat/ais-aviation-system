@@ -1,0 +1,703 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-04",
+  "base_sha": "933c7efbed638104b30646274b651f7b32851bb5",
+  "finding": "CAP-01",
+  "status": "partial",
+  "counts": {
+    "available": 36,
+    "partial": 35,
+    "blocked": 28,
+    "product_scope": {
+      "required": 55,
+      "planned": 17,
+      "optional": 22,
+      "out_of_scope": 5
+    }
+  },
+  "required_nonavailable": 26,
+  "availability_promotions": 0,
+  "reference_rule": "Public references support engineering design. None is an operator dataset, approved company policy or carrier acceptance receipt.",
+  "references": [
+    {
+      "id": "videcom-reporting",
+      "url": "https://www.videcom.com/airline-system-reporting.aspx",
+      "kind": "product_reference",
+      "use": "Report semantics and original catalog scope."
+    },
+    {
+      "id": "travelport-coupons",
+      "url": "https://support.travelport.com/webhelp/uapi/content/Air/Air_Ticketing/Displaying_Ticket_Information.htm",
+      "kind": "vendor_documentation",
+      "use": "Separate ticket and coupon status codes; S on a coupon denotes suspension."
+    },
+    {
+      "id": "iata-forum-2022",
+      "url": "https://airtechzone.iata.org/docs/ImpForum/GVA22/Implementation%20Forum%20November%20Nov%202022%20F2F.pdf",
+      "kind": "official_implementation_forum",
+      "use": "Versioned coupon code sets and explicit coupon validity intervals; no universal vendor mapping inferred."
+    },
+    {
+      "id": "sap-itinerary",
+      "url": "https://github.com/SAP-docs/preview.developer.concur.com/blob/main/src/api-reference/travel/itinerary-v4/v4.itinerary.md",
+      "kind": "official_source_repository",
+      "use": "Explicit coupon identity, validity boundaries and separate monetary currencies."
+    },
+    {
+      "id": "ifrs15",
+      "url": "https://www.ifrs.org/issued-standards/list-of-standards/ifrs-15-revenue-from-contracts-with-customers/",
+      "kind": "standard_setter",
+      "use": "Performance obligations and consideration allocation; no airline accounting policy or breakage percentage inferred."
+    },
+    {
+      "id": "temporal-transactions",
+      "url": "https://www.microsoft.com/en-us/research/publication/transaction-timestamping-in-temporal-databases/",
+      "kind": "original_research",
+      "use": "Statement observation times cannot be assumed to be transaction commit or business-effective times."
+    },
+    {
+      "id": "iata-pnl-adl",
+      "url": "https://www.iata.org/contentassets/1dccc9ed041b4f3bbdcf8ee8682e75c4/2021_03_02-bcbp-implementation-guide-version-7-.pdf",
+      "kind": "official_implementation_guide",
+      "use": "PNL/ADL content is governed by RP1708; generating a document is distinct from accepted transport."
+    },
+    {
+      "id": "zatca-transport",
+      "url": "https://www.zatca.gov.sa/en/RulesRegulations/VAT/Documents/VAT_Transportation_Guidelines_English.pdf",
+      "kind": "jurisdiction_reference",
+      "use": "Candidate Saudi transport-tax reference only; applicability, effective versions and approved operator tax registry still required."
+    }
+  ],
+  "rows": [
+    {
+      "id": 1,
+      "title": "Agent Details",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "إسناد المستخدم إلى مكتب بيع داخلي.",
+      "acceptance_criterion": "نموذج مكتب وإسناد مؤرخ مملوك للشركة؛ يحتفظ التقرير بحدود صلاحيات كل إجراء ولا يعرض بيانات اعتماد.",
+      "promoted": false
+    },
+    {
+      "id": 7,
+      "title": "ETL Processing",
+      "product_scope": "planned",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "سجل إيصالات المعالج المقبولة والمرفوضة وروابط القسائم.",
+      "acceptance_criterion": "استيراد إيصالات معالج مقبول، حفظ معرف الحدث والتاريخ والقسائم، وإثبات معالجة الرفض والتكرار دون ترقية محاولة نقل إلى قبول.",
+      "promoted": false
+    },
+    {
+      "id": 8,
+      "title": "Eticket Values",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "دليل الإصدار الخارجي وتخصيص القيم الكامل للقسائم.",
+      "acceptance_criterion": "قبول إيصال الإصدار وربط مصادر المكونات بكل وثيقة وقسيمة دون تكرار الخصم أو تقدير الضرائب كقيمة معتمدة.",
+      "promoted": false
+    },
+    {
+      "id": 9,
+      "title": "Eticket Value (PNR)",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "مصادر الوثائق والقيم غير المخصصة داخل PNR.",
+      "acceptance_criterion": "تسوية جميع مكونات الحجز مع الوثائق والركاب والقطاعات والعملات؛ يبقى المصدر غير القابل للتخصيص ظاهرًا.",
+      "promoted": false
+    },
+    {
+      "id": 10,
+      "title": "Expired Tickets",
+      "product_scope": "required",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "صلاحية الوثيقة وسياسة انتهاء معتمدة.",
+      "acceptance_criterion": "تخزين أساس الصلاحية ونسخة السياسة وأحداث التمديد أو إعادة الإصدار، ثم اختبار حد الانتهاء من هذه القيم.",
+      "promoted": false
+    },
+    {
+      "id": 11,
+      "title": "Fares Departing City",
+      "product_scope": "optional",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "سعر نهائي معتمد، مقابل قواعد نسبية حاليًا.",
+      "acceptance_criterion": "مصدر سعر ونسخة صلاحية وعملة وشروط تطبيق يمكن مطابقته على مطار المغادرة؛ تقرير الإعداد لا يصير عرض راكب.",
+      "promoted": false
+    },
+    {
+      "id": 12,
+      "title": "Fares City Pair",
+      "product_scope": "optional",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "سعر نهائي معتمد لكل اتجاه وفترة.",
+      "acceptance_criterion": "قبول مصدر السعر وشروطه ومطابقة الاتجاهين والفترات والاستثناءات؛ لا تُضرب المضاعفات وتسمى سعرًا نهائيًا بلا مصدر.",
+      "promoted": false
+    },
+    {
+      "id": 13,
+      "title": "FAX Information",
+      "product_scope": "out_of_scope",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "دليل FAX رسمي للمطارات.",
+      "acceptance_criterion": "إدخال مصدر وتاريخ تحقق لكل عنوان؛ فحص صلاحية الدليل. محتوى SSR/OSI APFAX لا يغلق هذا المصدر.",
+      "promoted": false
+    },
+    {
+      "id": 21,
+      "title": "Flight Group",
+      "product_scope": "planned",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "هوية مجموعة تشغيلية وروابط رحلاتها.",
+      "acceptance_criterion": "تخزين هوية معتمدة ذات عضوية مؤرخة والتحقق من الرحلات والشركة؛ حجز متعدد المقاطع وحده لا يحدد المجموعة.",
+      "promoted": false
+    },
+    {
+      "id": 24,
+      "title": "Flight Passengers By Office",
+      "product_scope": "planned",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "مكتب إنشاء الحجز وقت البيع.",
+      "acceptance_criterion": "حفظ إسناد مكتب مملوك للشركة عند الحدث وربطه بركاب الرحلة، مع اختبارات تغير مكتب الموظف لاحقًا.",
+      "promoted": false
+    },
+    {
+      "id": 28,
+      "title": "Form Of Payments",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "إسناد المكتب وربط المحاولة بتسويتها.",
+      "acceptance_criterion": "مكتب مؤرخ وروابط حركات أو إيصالات الدفع؛ تبقى المحاولة والحركة المستقرة مميزتين في الناتج.",
+      "promoted": false
+    },
+    {
+      "id": 32,
+      "title": "GDS Bookings",
+      "product_scope": "planned",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "إيصال حجز GDS مقبول وربطه بالحجز المحلي.",
+      "acceptance_criterion": "ربط معرف المزود والحجز بإيصال قبول محفوظ؛ إثبات الرفض والإلغاء وتكرار الرسائل.",
+      "promoted": false
+    },
+    {
+      "id": 33,
+      "title": "GDS Etickets",
+      "product_scope": "planned",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "إيصالات إصدار GDS وروابط التذاكر والقسائم.",
+      "acceptance_criterion": "مطابقة رقم الوثيقة والقسيمة والقطاع والجهة المصدرة بإيصال مقبول، دون اعتبار الرقم المحلي دليل إصدار خارجي.",
+      "promoted": false
+    },
+    {
+      "id": 34,
+      "title": "GDS ID",
+      "product_scope": "planned",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "معرف مزود موثق على الحجز المقبول.",
+      "acceptance_criterion": "ضمان فصل المزود والشركة ومعرف الحجز، وفحص التصادم والمراجع غير المقبولة.",
+      "promoted": false
+    },
+    {
+      "id": 35,
+      "title": "GDS PNR Quantity",
+      "product_scope": "planned",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "سجل PNR مقبول مع حالة وتوقيت الحدث.",
+      "acceptance_criterion": "عد السجلات المقبولة مرة واحدة ضمن الفترة، وإثبات أثر الإلغاء وإعادة وصول الإيصال.",
+      "promoted": false
+    },
+    {
+      "id": 36,
+      "title": "GDS Segments",
+      "product_scope": "planned",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "قطاعات GDS المقبولة وربطها بقطاعات AIS.",
+      "acceptance_criterion": "مطابقة القطاع والرحلة والوثيقة مع إيصال المزود، ومعالجة الاستبدال والإلغاء دون مضاعفة القطاع.",
+      "promoted": false
+    },
+    {
+      "id": 37,
+      "title": "GDS Travel Agent ID",
+      "product_scope": "planned",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "معرف وكالة المزود ضمن عملية مقبولة.",
+      "acceptance_criterion": "حفظ معرف الجهة من إيصال المزود والتحقق من علاقته بالحجز والشركة؛ معرف وكالة محلية لا يكفي.",
+      "promoted": false
+    },
+    {
+      "id": 38,
+      "title": "Interline Etickets",
+      "product_scope": "out_of_scope",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "إيصال إصدار interline وربط الشريك والقسائم.",
+      "acceptance_criterion": "اعتماد تكامل الشريك ثم حفظ إيصال الإصدار والرفض وربط كل قسيمة بالناقل والقطاع الصحيحين.",
+      "promoted": false
+    },
+    {
+      "id": 39,
+      "title": "Interline IDEC Files",
+      "product_scope": "out_of_scope",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "مواصفة IDEC مقبولة ومستورد وإيصال ملف الشريك.",
+      "acceptance_criterion": "اعتماد نسخة الصيغة والتحقق من الملف والسجل والمجموع والرفض والتكرار على ملف شريك مقبول.",
+      "promoted": false
+    },
+    {
+      "id": 40,
+      "title": "Interline Values",
+      "product_scope": "out_of_scope",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "حصص تسوية فعلية للقسائم وعملاتها.",
+      "acceptance_criterion": "مطابقة الحصص مع كشف تسوية مقبول وإثبات توازن المجموع والعملات؛ تقدير prorate لا يثبت التسوية.",
+      "promoted": false
+    },
+    {
+      "id": 41,
+      "title": "Issues Offices",
+      "product_scope": "planned",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "كيان مكتب إصدار وإسناد غير قابل لإعادة التفسير.",
+      "acceptance_criterion": "حفظ مكتب إصدار الوثيقة وقت الحدث واختبار حدود الشركة وتغير بيانات المكتب لاحقًا.",
+      "promoted": false
+    },
+    {
+      "id": 43,
+      "title": "Lifted Tickets",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "قبول إنتاجي لمصدر رفع القسيمة.",
+      "acceptance_criterion": "قبول جهة الرفع وحفظ إيصال وحيد مطابق للراكب والحجز والقطاع والوقت؛ حالة F وحدها غير كافية.",
+      "promoted": false
+    },
+    {
+      "id": 46,
+      "title": "Message Table",
+      "product_scope": "optional",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "سجل قوالب بريد موحد ونسخه.",
+      "acceptance_criterion": "تخزين تعريف القالب ونسخته وحالته ومصدره؛ إعداد القالب لا يمنح إيصال إرسال أو وصول.",
+      "promoted": false
+    },
+    {
+      "id": 47,
+      "title": "Migration Report",
+      "product_scope": "out_of_scope",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "دفعات استيراد حجوزات وسجلات أخطائها.",
+      "acceptance_criterion": "سجل دفعة ومصدر وصف وحالة قبول أو رفض لكل صف، مع إعادة تشغيل آمنة؛ ترحيلات SQL ليست استيراد حجوزات.",
+      "promoted": false
+    },
+    {
+      "id": 50,
+      "title": "No Ticket or Time Limit",
+      "product_scope": "planned",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "أجل إصدار تجاري محفوظ على الحجز.",
+      "acceptance_criterion": "حفظ مصدر الأجل ووقت تغييره وحالة الإصدار، واختبار حدود UTC؛ انتهاء قفل مخزون أو checkout لا يكفي.",
+      "promoted": false
+    },
+    {
+      "id": 51,
+      "title": "Sales Offices",
+      "product_scope": "planned",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "دليل مكاتب بيع مملوك للشركة.",
+      "acceptance_criterion": "نموذج مكتب مع مالك وصلاحية وحالة، وربط معتمد بعمليات البيع؛ لا يحول وكالة السفر إلى مكتب داخلي.",
+      "promoted": false
+    },
+    {
+      "id": 52,
+      "title": "Sales Office Credit Limits",
+      "product_scope": "optional",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "حساب ائتمان مكتب وحدوده وحركاته.",
+      "acceptance_criterion": "تسجيل الموافقات والحد والتعرض والحركات، ومطابقة الرصيد ضمن الشركة؛ لا يستبدل بحساب شركة أو وكالة.",
+      "promoted": false
+    },
+    {
+      "id": 56,
+      "title": "PNL (Passenger Name List)",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "انتقال مسودة القراءة إلى مسار إرسال مقبول.",
+      "acceptance_criterion": "استخدام مسار حفظ وإرسال منفصل مع عنوان وصيغة معتمدين وإيصال ناقل؛ يبقى تنزيل التقرير عملية قراءة بلا إرسال.",
+      "promoted": false
+    },
+    {
+      "id": 59,
+      "title": "PNR Full (Passenger Name Record)",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": "Exact ancillary purchase currency provenance and retained local coupon observations in PNR Full.",
+      "remaining": "Unrecorded business events and accepted external issue evidence remain unavailable; capture must be activated and accepted in the target environment.",
+      "acceptance_criterion": "ربط إيصالات وأحداث مصادر الأعمال المفقودة مع حفظ توقيتها وملكيتها؛ لا يستلزم الإكمال كشف الوثائق أو الحمولات السرية.",
+      "promoted": false
+    },
+    {
+      "id": 60,
+      "title": "PNR History",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": "Retained transactional coupon observations in the PNR timeline, with explicit statement-time limits.",
+      "remaining": "Only retained named-source events and new coupon observations are known. Missing legacy events and transaction-commit timestamps cannot be reconstructed.",
+      "acceptance_criterion": "اعتماد سجل أحداث مؤرخ وقابل للتتبع وسياسة احتفاظ؛ اختبار التسلسل والتصحيحات والفجوات دون اختلاق أحداث قديمة.",
+      "promoted": false
+    },
+    {
+      "id": 61,
+      "title": "PNR from Credit Card Authorization",
+      "product_scope": "optional",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "رمز تفويض صادر عن جهة البطاقة.",
+      "acceptance_criterion": "قبول سجل التفويض وربطه بالدفع والحجز، مع رفض المعرفات غير المطابقة؛ payment-intent ليس رمز تفويض.",
+      "promoted": false
+    },
+    {
+      "id": 62,
+      "title": "PNR Table",
+      "product_scope": "optional",
+      "availability": "partial",
+      "implemented_in_this_change": "PNR Full enhancements for each owned booking in the selected flight.",
+      "remaining": "Same remaining sources as PNR Full; flight membership must remain tenant-consistent.",
+      "acceptance_criterion": "استكمال مصادر 59 ثم مطابقتها على عضوية الرحلة المتسقة مع شركة الحجز، بما يشمل التحويلات والإلغاءات.",
+      "promoted": false
+    },
+    {
+      "id": 63,
+      "title": "Product Sales",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": "Unique matched ancillary currency source, explicit missing/conflicting states and passenger ownership guards.",
+      "remaining": "Historic purchases without an exact source component, item-level cash/refund allocation, and reconciliation to actual funding remain incomplete.",
+      "acceptance_criterion": "حفظ لقطة الصنف والعملة ومصدر التمويل وتخصيص الاسترداد، ومطابقة مجموع الأصناف بالحركات الفعلية؛ عدم التحصيل يظل مميزًا.",
+      "promoted": false
+    },
+    {
+      "id": 65,
+      "title": "PNR's on Queues",
+      "product_scope": "planned",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "صفوف حجز تشغيلية وعضوية PNR.",
+      "acceptance_criterion": "نموذج صف وحدث إدخال ونقل وإزالة مؤرخ وصلاحيات شركة؛ صف المهام الخلفية ليس مصدرًا بديلًا.",
+      "promoted": false
+    },
+    {
+      "id": 66,
+      "title": "Remittances",
+      "product_scope": "planned",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "تحويل مكتب بيع بإيصال.",
+      "acceptance_criterion": "ربط المكتب والتحويل والعملة والحركة المالية بإيصال محفوظ، والتحقق من الإجماليات والتكرار.",
+      "promoted": false
+    },
+    {
+      "id": 67,
+      "title": "Revenue Post Departure",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "تخصيص الإيراد والمكتب وقبول الرفع.",
+      "acceptance_criterion": "تسوية التمويل والضرائب والولاء والمكونات بإثبات رفع مقبول وسياسة الاعتراف؛ قيمة مكون محلي ليست إيرادًا معترفًا به.",
+      "promoted": false
+    },
+    {
+      "id": 68,
+      "title": "Refunds",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "مكتب العملية الأصلي.",
+      "acceptance_criterion": "إسناد مكتب مؤرخ لكل حركة استرداد مع الحفاظ على نوع العطاء والعملة والتاريخ الحاليين.",
+      "promoted": false
+    },
+    {
+      "id": 69,
+      "title": "Reported Sales By Office",
+      "product_scope": "planned",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "مكتب البيع أو الإصدار وإسناده للوثيقة.",
+      "acceptance_criterion": "مصدر مكتب محفوظ عند العملية وربط الوثيقة ومكوناتها بالإصدار المقبول؛ لا يستعاض عنه بالوكالة.",
+      "promoted": false
+    },
+    {
+      "id": 70,
+      "title": "Reported Sales System Wide",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "رابط الحركة المالية بحدث البيع أو الإصدار.",
+      "acceptance_criterion": "مطابقة الحركات بالوثائق وأحداثها المؤرخة مع تفسير الفروق؛ النقد المستقر وحده لا يحدد وقت البيع.",
+      "promoted": false
+    },
+    {
+      "id": 71,
+      "title": "Reported Excess Baggage Sales",
+      "product_scope": "optional",
+      "availability": "partial",
+      "implemented_in_this_change": "Removed unconditional SAR; matched purchase currency and funding/passenger ownership guards.",
+      "remaining": "Airport excess-weight classification, historical office attribution and item-level refund allocation remain missing.",
+      "acceptance_criterion": "مصدر زيادة وزن تجارية موثق وربط الصنف والتمويل والاسترداد والمكتب؛ بيع منتج أمتعة عادي لا يثبت excess weight.",
+      "promoted": false
+    },
+    {
+      "id": 74,
+      "title": "Restricted Flights",
+      "product_scope": "optional",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "تاريخ قيود تجارية شاملة للرحلة.",
+      "acceptance_criterion": "تخزين نوع القيد وسببه وسريانه واعتماده ورفعه، واختبار الحالة عند التاريخ المطلوب.",
+      "promoted": false
+    },
+    {
+      "id": 75,
+      "title": "Revenue System Wide",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "تخصيص الاعتراف المحاسبي الكامل.",
+      "acceptance_criterion": "تسوية التمويل والضريبة والولاء والوثائق والرفع وفق سياسة معتمدة، ثم مطابقة تجميع الأسابيع والعملات دون خلط الأسس.",
+      "promoted": false
+    },
+    {
+      "id": 76,
+      "title": "Revenue Daily Flight",
+      "product_scope": "optional",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "نفس تخصيص الإيراد مع حدود اليوم.",
+      "acceptance_criterion": "مصادر الاعتراف نفسها مع مطابقة أيام الحجز والوثيقة والرفع المستقلة وحدود UTC.",
+      "promoted": false
+    },
+    {
+      "id": 77,
+      "title": "Revenue By Route",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "تخصيص الإيراد لمسار فعلي.",
+      "acceptance_criterion": "مصادر الاعتراف وروابط المسار، ثم مطابقة جميع مجموعات المسارات دون اقتطاع أو توزيع مبلغ حجز بلا أصل.",
+      "promoted": false
+    },
+    {
+      "id": 78,
+      "title": "Revenue By Flight",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "تخصيص الإيراد لهوية رحلة مؤرخة.",
+      "acceptance_criterion": "مطابقة مصادر الاعتراف بالرحلة والقطاع مع فصل رحلتين تشتركان في الرقم التجاري.",
+      "promoted": false
+    },
+    {
+      "id": 79,
+      "title": "Revenue By Passenger",
+      "product_scope": "optional",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "تخصيص الإيراد على الراكب والقطاع.",
+      "acceptance_criterion": "إسناد مكونات وخصومات وضرائب وتمويل ورفع مقبول إلى الراكب المالك؛ يبقى المبلغ العام للحجز غير موزع حتى ورود مصدر.",
+      "promoted": false
+    },
+    {
+      "id": 80,
+      "title": "Revenue Flight Number",
+      "product_scope": "optional",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "تخصيص الإيراد دون جمع هويات رحلات مختلفة.",
+      "acceptance_criterion": "مصادر الاعتراف نفسها مع هوية وتاريخ الرحلة، واختبار الرقم المتكرر عبر الأيام والشركات.",
+      "promoted": false
+    },
+    {
+      "id": 81,
+      "title": "Revenue By Route",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "قبول الرفع وتخصيص الإيراد المرفوع.",
+      "acceptance_criterion": "مطابقة إيصالات الرفع ومكونات القسائم والتمويل والتخصيص على المسار، مع رفض الرفع المتعارض أو المتكرر.",
+      "promoted": false
+    },
+    {
+      "id": 82,
+      "title": "Revenue Tickets",
+      "product_scope": "optional",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "تخصيص إيراد الوثيقة ومكتبها.",
+      "acceptance_criterion": "تسوية مكونات الوثيقة والتمويل والضريبة والولاء والرفع، وربط المكتب المؤرخ؛ تبقى القيم غير المحسومة مجهولة.",
+      "promoted": false
+    },
+    {
+      "id": 83,
+      "title": "Revenue By Route And Month",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "تخصيص الإيراد وإسناد المكتب والشهر.",
+      "acceptance_criterion": "مصادر الاعتراف والمكتب مع مطابقة مجموع كل شهر ومسار وعملة إلى مصادره المؤرخة.",
+      "promoted": false
+    },
+    {
+      "id": 85,
+      "title": "Sales",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "إيصال بيع أو إصدار خارجي مع تاريخ معتمد.",
+      "acceptance_criterion": "مطابقة الوثائق والمكونات وإسناد الوكالة بإيصالاتها الأصلية؛ تاريخ إنشاء صف محلي ليس بالضرورة تاريخ البيع الأصلي.",
+      "promoted": false
+    },
+    {
+      "id": 86,
+      "title": "Sales All",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "التاريخ الأصلي وروابط المبادلات والعكوس المالية.",
+      "acceptance_criterion": "سجل كامل للبيع وإعادة الإصدار والتبادل والعكس مرتبط بالوثائق والقيم؛ توضح فجوات البيانات القديمة بدل تعويضها بالتخمين.",
+      "promoted": false
+    },
+    {
+      "id": 87,
+      "title": "Sales by City",
+      "product_scope": "planned",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "مدينة نقطة البيع وقت العملية.",
+      "acceptance_criterion": "حفظ مدينة نقطة البيع من مكتب أو قناة موثقة عند البيع؛ إثبات أن تغير مسار الرحلة لا يغير نسبتها.",
+      "promoted": false
+    },
+    {
+      "id": 88,
+      "title": "Tax Codes",
+      "product_scope": "required",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "سجل ضرائب معتمد ومؤرخ.",
+      "acceptance_criterion": "إدخال الأكواد والسياسة ونسخ السريان من الجهة المعتمدة، ومطابقة خطوط الضريبة بالمصدر؛ تقدير العرض يبقى تقديرًا.",
+      "promoted": false
+    },
+    {
+      "id": 89,
+      "title": "Ticket Calculation",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "تخصيص كامل وقواعد ضرائب معتمدة.",
+      "acceptance_criterion": "مطابقة الحساب لمصادر السعر والضرائب والخصومات على القسيمة، مع الفصل بين التقدير والقيمة المعتمدة.",
+      "promoted": false
+    },
+    {
+      "id": 90,
+      "title": "Ticket Coupons",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": "Retained local coupon state and sector observations alongside monetary sources and current state.",
+      "remaining": "Target migration/trigger acceptance, agreed retention and legacy/external event coverage remain pending; this is local observation history.",
+      "acceptance_criterion": "تسجيل كل انتقال ومصدره وتوقيته وربطه بالقسيمة؛ فحص الإبطال والاسترداد والتبادل والتصحيح.",
+      "promoted": false
+    },
+    {
+      "id": 91,
+      "title": "Ticket Go Shows",
+      "product_scope": "optional",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "رحلة الوثيقة الأصلية وربط go-show مقبول.",
+      "acceptance_criterion": "حفظ الحدث وروابط الوثيقة والراكب والرحلتين مع إثبات التشغيل؛ علامة يدوية أو إعادة إيواء لا تكفي وحدها.",
+      "promoted": false
+    },
+    {
+      "id": 94,
+      "title": "Ticket Status",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": "Explicit asOf UTC day, observed state by event sequence, historical sector filters and unknown pre-capture state.",
+      "remaining": "Target activation and historical coverage must be accepted. Statement-time observations do not certify a transaction-commit or external-event cutoff.",
+      "acceptance_criterion": "سجل انتقالات مؤرخ يسمح باشتقاق الحالة عند cutoff؛ حالة اليوم وتاريخ إنشاء الصف لا يعيدان بناء الماضي.",
+      "promoted": false
+    },
+    {
+      "id": 95,
+      "title": "Ticket Used",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "قبول إنتاجي لمصدر رفع القسيمة.",
+      "acceptance_criterion": "قبول جهة الرفع ومطابقة إيصال واحد صالح لكل قسيمة مستخدمة، مع إبقاء الاستخدام الجزئي واضحًا.",
+      "promoted": false
+    },
+    {
+      "id": 96,
+      "title": "Tickets Voided",
+      "product_scope": "required",
+      "availability": "partial",
+      "implemented_in_this_change": "Durable local V transitions after subsequent refunds and outbox pruning, with legacy receipt deduplication.",
+      "remaining": "Target activation/retention acceptance and missing legacy void evidence remain pending; deleted historic outbox data is not recreated.",
+      "acceptance_criterion": "سجل إبطال دائم وسياسة احتفاظ مع توثيق نطاق اكتمال التاريخ؛ لا تعاد صناعة إيصالات قديمة محذوفة من الحالة الحالية.",
+      "promoted": false
+    },
+    {
+      "id": 97,
+      "title": "VRS Messages",
+      "product_scope": "optional",
+      "availability": "partial",
+      "implemented_in_this_change": null,
+      "remaining": "سجل بريد مولد كامل بجانب Type-B.",
+      "acceptance_criterion": "حفظ هوية الرسالة والقالب والأحداث وإيصالات المزود، مع فصل الإنشاء والإرسال والقبول والوصول وعدم كشف المحتوى السري.",
+      "promoted": false
+    },
+    {
+      "id": 98,
+      "title": "Web Bookings without Credit Card Authorizations",
+      "product_scope": "optional",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "قناة IBE موثقة وسجل تفويضات البطاقة.",
+      "acceptance_criterion": "مطابقة الحجوزات ذات القناة المؤكدة بتفويضاتها، وتحديد عدم وجود التفويض بعد القراءة المكتملة للسجل.",
+      "promoted": false
+    },
+    {
+      "id": 99,
+      "title": "Web Bookings On TTL",
+      "product_scope": "planned",
+      "availability": "blocked",
+      "implemented_in_this_change": null,
+      "remaining": "قناة IBE موثقة وأجل إصدار تجاري.",
+      "acceptance_criterion": "حفظ أصل القناة والأجل وأحداث التعديل، واختبار الحالات قبل الحد وعنده وبعده دون استعارة مهلة الدفع.",
+      "promoted": false
+    }
+  ]
+}

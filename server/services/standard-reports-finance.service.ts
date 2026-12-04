@@ -42,6 +42,12 @@ import {
 } from "../../shared/standard-reports";
 import { getDb } from "../db";
 import {
+  COUPON_HISTORY_NOTE,
+  couponObservationCutoff,
+  readCouponHistory,
+} from "./standard-report-coupon-history";
+import { readAncillaryValueSources } from "./standard-report-ancillary-source";
+import {
   dateColumn,
   numberColumn,
   reportTable,
@@ -253,11 +259,12 @@ export const financeReportDefinitions: StandardReportDefinition[] = [
   definition(
     71,
     "Reported Excess Baggage Sales",
-    "Funded baggage product line items with their recorded funding reference and lifecycle state.",
+    "Funded baggage product line items with recorded funding provenance, matched purchase currency and lifecycle state.",
     [...periodKeys, "bookingReference", "status"],
     [
       officeNote,
       "The product catalogue identifies baggage but does not classify airport excess-weight sales. Excess classification and net item refund allocation remain unknown.",
+      "Currency comes only from a unique, amount- and owner-matched ancillary_catalog component. Missing or conflicting purchase sources remain unknown.",
     ]
   ),
   definition(
@@ -375,22 +382,19 @@ export const financeReportDefinitions: StandardReportDefinition[] = [
   definition(
     90,
     "Ticket Coupons",
-    "Details of one ticket/coupon, its current state, monetary source lines and matching uplift receipt.",
+    "Details of one ticket/coupon, current state, monetary source lines, matching uplift receipt and retained local state observations.",
     ["ticketNumber", "couponNumber"],
-    [
-      localDocumentNote,
-      componentNote,
-      "A complete immutable history of every coupon state is not yet recorded.",
-    ]
+    [localDocumentNote, componentNote, COUPON_HISTORY_NOTE]
   ),
   definition(
     94,
     "Ticket Status",
-    "Current states of local coupons whose document rows were created during the selected UTC period.",
-    couponKeys,
+    "Local coupons created during the selected UTC period, with current state or the last observed state at an explicit end-of-day UTC cutoff.",
+    [...couponKeys, "asOf"],
     [
       localDocumentNote,
-      "This is current status by local record creation date, not a historical status-at-cutoff reconstruction.",
+      COUPON_HISTORY_NOTE,
+      "Without asOf this report shows current state. With asOf, status and sector filters apply to the last retained observation before the next UTC midnight. A coupon without such an observation has unknown historical state and sector.",
     ]
   ),
   definition(
@@ -419,7 +423,8 @@ export const financeReportDefinitions: StandardReportDefinition[] = [
       "flightId",
     ],
     [
-      "Reads retained transactional outbox closure receipts. Legacy changes without receipts and pruned outbox history cannot be reconstructed; current V state is not substituted for a void event.",
+      "Reads transactional coupon history after capture activation and older retained outbox closure receipts as a fallback. Legacy changes without either source cannot be reconstructed; current V state is not substituted for a void event.",
+      COUPON_HISTORY_NOTE,
     ]
   ),
   definition(
@@ -549,7 +554,8 @@ async function loadCoupons(
   filters: StandardReportFilters,
   scope: StandardReportScope,
   dateBasis: "created" | "departure" | "none" = "created",
-  bookingIds?: number[]
+  bookingIds?: number[],
+  createdBefore?: Date
 ) {
   if (bookingIds && !bookingIds.length) return [];
   return bounded(
@@ -602,6 +608,10 @@ async function loadCoupons(
       .where(
         and(
           scopeCondition(bookings.tenantId, scope),
+          isNull(bookings.deletedAt),
+          createdBefore
+            ? lt(ticketCoupons.createdAt, createdBefore)
+            : undefined,
           bookingIds ? inArray(bookings.id, bookingIds) : undefined,
           referenceFilter(filters),
           routeFilter(filters),
@@ -1070,9 +1080,22 @@ async function couponReport(
   const relatedCoupons = await loadCoupons(db, {}, scope, "none", [
     ...new Set(selected.map(c => c.bookingId)),
   ]);
+  const history =
+    id === 90
+      ? await readCouponHistory(
+          db,
+          scope,
+          {},
+          { couponIds: selected.map(c => c.couponId) }
+        )
+      : [];
   return reportTable(
     [
-      ...couponColumns,
+      ...couponColumns.map(column =>
+        id === 90 && column.key === "status"
+          ? textColumn("status", "Recorded coupon state")
+          : column
+      ),
       ...componentColumns,
       ...proofColumns,
       numberColumn("agencyId", "Agency ID"),
@@ -1082,9 +1105,116 @@ async function couponReport(
         "recognizedRevenueMinor",
         "Recognized accounting revenue (unknown)"
       ),
+      ...(id === 90
+        ? [
+            textColumn("recordType", "Record type"),
+            textColumn("currentStatus", "Current coupon status"),
+            numberColumn("historyEventId", "Local history event ID"),
+            textColumn("historyEventKind", "History event kind"),
+            dateColumn("observedAt", "Observed UTC"),
+            textColumn("previousStatus", "Previous state"),
+            numberColumn("previousFlightId", "Previous flight ID"),
+          ]
+        : []),
     ],
-    componentRows(selected, components, proofs, relatedCoupons),
-    notes
+    [
+      ...componentRows(selected, components, proofs, relatedCoupons).map(
+        row => ({ ...row, recordType: "component", currentStatus: row.status })
+      ),
+      ...history.map(row => ({
+        ...row,
+        recordType: "coupon_state_event",
+        issuer: "AIS local document",
+        externalIssueReceipt: null,
+      })),
+    ],
+    id === 90 ? [...notes, COUPON_HISTORY_NOTE] : notes
+  );
+}
+
+async function historicalStatusReport(
+  db: ReadDb,
+  filters: StandardReportFilters,
+  scope: StandardReportScope,
+  notes: string[]
+) {
+  if (!filters.asOf) badRequest("A coupon observation cutoff is required");
+  const cutoff = couponObservationCutoff(filters.asOf);
+  const coupons = await loadCoupons(
+    db,
+    {
+      ...filters,
+      asOf: undefined,
+      status: undefined,
+      flightId: undefined,
+      origin: undefined,
+      destination: undefined,
+    },
+    scope,
+    "created",
+    undefined,
+    cutoff
+  );
+  const history = await readCouponHistory(
+    db,
+    scope,
+    {},
+    { couponIds: coupons.map(c => c.couponId), before: cutoff }
+  );
+  const latest = new Map<number, (typeof history)[number]>();
+  for (const event of history) {
+    const previous = latest.get(event.couponId);
+    if (!previous || event.historyEventId > previous.historyEventId)
+      latest.set(event.couponId, event);
+  }
+  const rows = coupons
+    .map(coupon => {
+      const event = latest.get(coupon.couponId);
+      return {
+        ...couponOutput(coupon),
+        status: event?.status ?? null,
+        currentStatus: coupon.status,
+        currentFlightId: coupon.flightId,
+        flightId: event?.flightId ?? null,
+        flightNumber: event?.flightNumber ?? null,
+        departureTime: event?.departureTime ?? null,
+        origin: event?.origin ?? null,
+        destination: event?.destination ?? null,
+        originCity: event?.originCity ?? null,
+        destinationCity: event?.destinationCity ?? null,
+        asOf: filters.asOf,
+        historyEventId: event?.historyEventId ?? null,
+        historyObservedAt: event?.observedAt ?? null,
+        historyState: event ? "observed" : "unknown_before_capture",
+      };
+    })
+    .filter(
+      row =>
+        (!filters.status || row.status === filters.status) &&
+        (!filters.flightId || row.flightId === filters.flightId) &&
+        (!filters.origin ||
+          row.origin === filters.origin.toUpperCase() ||
+          row.originCity === filters.origin) &&
+        (!filters.destination ||
+          row.destination === filters.destination.toUpperCase() ||
+          row.destinationCity === filters.destination)
+    );
+  return reportTable(
+    [
+      ...couponColumns.map(column =>
+        column.key === "status"
+          ? textColumn("status", "Observed coupon status at cutoff")
+          : column
+      ),
+      textColumn("currentStatus", "Current state"),
+      numberColumn("currentFlightId", "Current flight ID"),
+      textColumn("asOf", "Status at end of UTC day"),
+      numberColumn("historyEventId", "Local history event ID"),
+      dateColumn("historyObservedAt", "State observed UTC"),
+      textColumn("historyState", "Historical evidence state"),
+    ],
+    rows,
+    [...notes, COUPON_HISTORY_NOTE]
   );
 }
 
@@ -1277,6 +1407,23 @@ async function baggageReport(
         and(
           scopeCondition(bookings.tenantId, scope),
           eq(ancillaryServices.category, "baggage"),
+          isNull(bookings.deletedAt),
+          sql`${bookingAncillaries.fundedAt} IS NOT NULL`,
+          or(
+            isNull(bookingAncillaries.passengerId),
+            exists(
+              db
+                .select({ one: sql`1` })
+                .from(passengers)
+                .where(
+                  and(
+                    eq(passengers.id, bookingAncillaries.passengerId),
+                    eq(passengers.bookingId, bookings.id),
+                    ownedNullableTenant(passengers.tenantId)
+                  )
+                )
+            )
+          ),
           dates(bookingAncillaries.fundedAt, filters),
           referenceFilter(filters),
           filters.status
@@ -1289,6 +1436,10 @@ async function baggageReport(
       )
       .orderBy(asc(bookingAncillaries.fundedAt), asc(bookingAncillaries.id))
       .limit(limit)
+  );
+  const sources = await readAncillaryValueSources(
+    db,
+    rows.map(row => ({ ...row, id: row.itemId }))
   );
   return reportTable(
     [
@@ -1305,6 +1456,8 @@ async function baggageReport(
       numberColumn("unitPriceMinor", "Unit price (minor units)"),
       numberColumn("totalPriceMinor", "Line value (minor units)"),
       textColumn("currency", "Currency"),
+      numberColumn("sourceComponentId", "Purchase value source component ID"),
+      textColumn("valueSourceState", "Purchase value source state"),
       textColumn("status", "Item lifecycle status"),
       dateColumn("fundedAt", "Funding recorded UTC"),
       textColumn("fundingKind", "Funding kind"),
@@ -1318,7 +1471,10 @@ async function baggageReport(
         ...row,
         unitPriceMinor: integerAmount(row.unitPriceMinor),
         totalPriceMinor: integerAmount(row.totalPriceMinor),
-        currency: "SAR",
+        currency: sources.get(row.itemId)?.saleCurrency ?? null,
+        sourceComponentId: sources.get(row.itemId)?.sourceComponentId ?? null,
+        valueSourceState:
+          sources.get(row.itemId)?.valueSourceState ?? "missing_source",
         fundingKind: presentString(funding?.kind),
         fundingReference:
           presentString(funding?.paymentIntentId) ??
@@ -1339,6 +1495,17 @@ async function voidReport(
   scope: StandardReportScope,
   notes: string[]
 ) {
+  const durable = await readCouponHistory(db, scope, filters, {
+    onlyVoid: true,
+  });
+  const historyRows = durable.map(row => ({
+    ...row,
+    status: row.currentStatus,
+    voidEventId: `coupon-history:${row.historyEventId}`,
+    voidedAt: row.observedAt,
+    voidStatus: "V",
+    historySource: "ticket_coupon_history",
+  }));
   const events = bounded(
     await db
       .select({
@@ -1378,9 +1545,10 @@ async function voidReport(
         dateColumn("voidedAt", "Voided UTC"),
         textColumn("previousStatus", "State before void"),
         textColumn("voidStatus", "Recorded void status"),
+        textColumn("historySource", "Void event source"),
       ],
-      [],
-      notes
+      historyRows,
+      [...notes, COUPON_HISTORY_NOTE]
     );
   const coupons = await loadCoupons(
     db,
@@ -1395,6 +1563,16 @@ async function voidReport(
       .map(c => [c.couponId, c])
   );
   const rows: Record<string, unknown>[] = [];
+  const captured = await readCouponHistory(
+    db,
+    scope,
+    {},
+    { couponIds: coupons.map(c => c.couponId) }
+  );
+  const firstCapture = new Map<number, Date>();
+  for (const event of captured)
+    if (!firstCapture.has(event.couponId))
+      firstCapture.set(event.couponId, event.observedAt);
   for (const event of events) {
     const transitions = object(event.payload)?.localCouponTransitions;
     if (!Array.isArray(transitions)) continue;
@@ -1414,12 +1592,17 @@ async function voidReport(
         coupon.bookingId !== event.bookingId
       )
         continue;
+      // Once transactional capture starts, it is the authoritative local
+      // transition source. Keep only older retained outbox receipts as fallback.
+      const first = firstCapture.get(coupon.couponId);
+      if (first && first <= event.createdAt) continue;
       rows.push({
         ...couponOutput(coupon),
         voidEventId: event.eventId,
         voidedAt: event.createdAt,
         previousStatus: presentString(transition.previousStatus),
         voidStatus: "V",
+        historySource: "outbox_legacy",
       });
     }
   }
@@ -1430,9 +1613,15 @@ async function voidReport(
       dateColumn("voidedAt", "Voided UTC"),
       textColumn("previousStatus", "State before void"),
       textColumn("voidStatus", "Recorded void status"),
+      textColumn("historySource", "Void event source"),
     ],
-    rows,
-    notes
+    [...rows, ...historyRows].sort(
+      (a, b) =>
+        new Date(a.voidedAt as Date).getTime() -
+          new Date(b.voidedAt as Date).getTime() ||
+        String(a.voidEventId).localeCompare(String(b.voidEventId))
+    ),
+    [...notes, COUPON_HISTORY_NOTE]
   );
 }
 
@@ -1815,7 +2004,7 @@ function validateRequest(
       ? ["pending", "completed", "failed", "refunded"]
       : def.id === 71
         ? ["active", "cancelled", "refunded"]
-        : ["O", "C", "F", "R", "E", "V", "unverified"];
+        : ticketCoupons.status.enumValues;
     if (!statuses.includes(filters.status))
       badRequest("Unsupported status for this report");
   }
@@ -1854,6 +2043,8 @@ export async function getFinanceStandardReport(
         return ledgerReport(tx, id, filters, scope, notes);
       if (id === 71) return baggageReport(tx, filters, scope, notes);
       if (id === 96) return voidReport(tx, filters, scope, notes);
+      if (id === 94 && filters.asOf)
+        return historicalStatusReport(tx, filters, scope, notes);
       if ([75, 76, 77, 78, 79, 80, 81, 83].includes(id))
         return revenueReport(tx, id, filters, scope, notes);
       return couponReport(tx, id, filters, scope, notes);
