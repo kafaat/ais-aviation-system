@@ -7,6 +7,8 @@ on:
     branches: [main, develop]
     paths:
       - Dockerfile.prod
+      - .github/workflows/ci-cd.yml
+      - scripts/ci/test_docker_cache_policy.py
       - auth-service/**
       - package.json
       - pnpm-lock.yaml
@@ -36,6 +38,8 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      - name: Verify image security cache policy
+        run: python3 scripts/ci/test_docker_cache_policy.py -v
       - name: Verify Nginx public readiness proxy
         timeout-minutes: 4
         run: |
@@ -70,7 +74,7 @@ jobs:
         if: ${{ !cancelled() && steps.images.outcome == 'success' }}
         run: |
           set -euo pipefail
-          docker build --pull --progress=plain --file auth-service/Dockerfile \
+          docker build --pull --no-cache --progress=plain --file auth-service/Dockerfile \
             --tag ais-build-check:auth auth-service \
             2>&1 | tee /tmp/ais-docker-build-evidence/build-auth.log
           docker image inspect ais-build-check:auth \

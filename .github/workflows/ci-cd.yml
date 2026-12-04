@@ -995,6 +995,8 @@ jobs:
           file: ./Dockerfile.prod
           push: true
           pull: true
+          # Alpine security updates must not come from a stale GHA cache layer.
+          no-cache-filters: base
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
@@ -1012,6 +1014,7 @@ jobs:
           target: migrator
           push: true
           pull: true
+          no-cache-filters: base
           tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}-migrator:sha-${{ needs.build.outputs.sha_short }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -1023,6 +1026,8 @@ jobs:
           file: ./auth-service/Dockerfile
           push: true
           pull: true
+          # The digest-pinned single-stage auth image also runs apk upgrade.
+          no-cache: true
           tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}-auth:sha-${{ needs.build.outputs.sha_short }}
 
       - name: Generate SBOM
