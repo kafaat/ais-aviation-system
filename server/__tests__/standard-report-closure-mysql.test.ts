@@ -67,6 +67,10 @@ const allowed =
       await connection.query("ALTER TABLE ticket_coupons ADD PRIMARY KEY (id)");
       for (const [table, values] of baseFinanceRows)
         await insert(table, values);
+      await insert(
+        schema.ticketCoupons,
+        coupon(910, { ticketNumber: "0010000000910", status: "O" })
+      );
       for (const statement of readFileSync(
         "drizzle/0082_coupon_reporting_history.sql",
         "utf8"
@@ -178,6 +182,64 @@ const allowed =
         voidedAt: "2026-10-05T12:00:00.000Z",
         historySource: "ticket_coupon_history",
       });
+    });
+    it("deduplicates the first captured void against a real second-precision outbox timestamp", async () => {
+      try {
+        // Coupon 910 predates activation, so its V transition is its first
+        // retained observation. CURRENT_TIMESTAMP mirrors the outbox default.
+        await at("2026-10-07T12:00:00.123Z");
+        await connection.query(
+          "UPDATE ticket_coupons SET status='V' WHERE id=910"
+        );
+        const payload = JSON.stringify({
+          bookingId: 1,
+          localCouponTransitions: [
+            {
+              couponId: 910,
+              passengerId: 1,
+              flightId: 1,
+              couponNumber: 1,
+              previousStatus: "O",
+              status: "V",
+            },
+          ],
+        });
+        await insert(schema.outbox, {
+          id: 710,
+          tenantId: 101,
+          eventId: "synthetic-prior-second-void",
+          eventType: "booking.cancelled",
+          createdAt: "2026-10-07 11:59:59",
+          payload,
+        });
+        await connection.execute(
+          "INSERT INTO outbox (id,tenantId,eventId,eventType,payload,createdAt) VALUES (711,101,'synthetic-same-second-void','booking.cancelled',?,CURRENT_TIMESTAMP)",
+          [payload]
+        );
+        const [times] = await connection.query<RowDataPacket[]>(
+          "SELECT h.observedAt, o.createdAt FROM ticket_coupon_history h JOIN outbox o ON o.id=711 WHERE h.couponId=910"
+        );
+        expect(times).toHaveLength(1);
+        expect(times[0].observedAt.toISOString()).toBe(
+          "2026-10-07T12:00:00.123Z"
+        );
+        expect(times[0].createdAt.toISOString()).toBe(
+          "2026-10-07T12:00:00.000Z"
+        );
+        const report = await getFinanceStandardReport(
+          96,
+          { ...october, ticketNumber: "0010000000910" },
+          financeScope
+        );
+        expect(report!.rows.map(row => row.historySource)).toEqual([
+          "outbox_legacy",
+          "ticket_coupon_history",
+        ]);
+        expect(report!.rows[0].voidEventId).toBe("synthetic-prior-second-void");
+      } finally {
+        await connection.query("DELETE FROM outbox WHERE id IN (710,711)");
+        await connection.query("DELETE FROM ticket_coupons WHERE id=910");
+      }
     });
     it("connects source events to coupon detail and PNR history", async () => {
       const detail = await getFinanceStandardReport(

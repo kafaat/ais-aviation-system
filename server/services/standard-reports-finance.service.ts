@@ -423,7 +423,7 @@ export const financeReportDefinitions: StandardReportDefinition[] = [
       "flightId",
     ],
     [
-      "Reads transactional coupon history after capture activation and older retained outbox closure receipts as a fallback. Legacy changes without either source cannot be reconstructed; current V state is not substituted for a void event.",
+      "Reads transactional coupon history after capture activation and older retained outbox closure receipts as a fallback. Only outbox seconds entirely before the first retained observation are used; an overlapping second has unknown ordering and is excluded to avoid double counting. Legacy changes without either source cannot be reconstructed; current V state is not substituted for a void event.",
       COUPON_HISTORY_NOTE,
     ]
   ),
@@ -1594,8 +1594,15 @@ async function voidReport(
         continue;
       // Once transactional capture starts, it is the authoritative local
       // transition source. Keep only older retained outbox receipts as fallback.
+      // Outbox timestamps have whole-second precision, while history retains
+      // milliseconds. A receipt in the first observation's second cannot be
+      // proven older and may describe that same transition.
       const first = firstCapture.get(coupon.couponId);
-      if (first && first <= event.createdAt) continue;
+      if (
+        first &&
+        event.createdAt.getTime() >= Math.floor(first.getTime() / 1000) * 1000
+      )
+        continue;
       rows.push({
         ...couponOutput(coupon),
         voidEventId: event.eventId,

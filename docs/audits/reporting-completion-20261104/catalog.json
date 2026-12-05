@@ -1285,7 +1285,7 @@
         "flightId"
       ],
       "limitations": [
-        "Reads transactional coupon history after capture activation and older retained outbox closure receipts as a fallback. Legacy changes without either source cannot be reconstructed; current V state is not substituted for a void event.",
+        "Reads transactional coupon history after capture activation and older retained outbox closure receipts as a fallback. Only outbox seconds entirely before the first retained observation are used; an overlapping second has unknown ordering and is excluded to avoid double counting. Legacy changes without either source cannot be reconstructed; current V state is not substituted for a void event.",
         "Coupon history records local database observations from capture activation onward. Timestamps are database statement times, not transaction commit times or external event effective times. Among observations before the cutoff, event sequence determines the last recorded state. Earlier states remain unknown; no legacy events are reconstructed from current status. History is erased with a purged parent coupon. Flight schedule fields describe the stored schedule, not a reconstructed past schedule. External carrier acceptance remains separate."
       ]
     },

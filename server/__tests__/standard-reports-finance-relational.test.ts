@@ -15,6 +15,7 @@ import {
   passengers,
   payments,
   ticketCoupons,
+  ticketCouponHistory,
   travelAgents,
 } from "../../drizzle/schema";
 import {
@@ -342,6 +343,52 @@ describe("standard finance reports over actual relational SQL", () => {
       voidEventId: "synthetic-void-1",
       voidedAt: "2026-10-07T23:59:59.000Z",
     });
+  });
+
+  it("does not double count a first captured void with a second-precision outbox receipt", async () => {
+    database.exec("UPDATE ticket_coupons SET status='V' WHERE id=102");
+    insert(ticketCouponHistory, {
+      id: 9000,
+      couponId: 102,
+      tenantId: 101,
+      bookingId: 1,
+      passengerId: 2,
+      flightId: 1,
+      ticketNumber: "0010000000002",
+      couponNumber: 1,
+      eventKind: "transition",
+      previousStatus: "O",
+      status: "V",
+      previousFlightId: 1,
+      observedAt: "2026-10-07 12:00:00.123",
+    });
+    const payload = JSON.stringify({
+      bookingId: 1,
+      localCouponTransitions: [
+        {
+          couponId: 102,
+          passengerId: 2,
+          flightId: 1,
+          couponNumber: 1,
+          previousStatus: "O",
+          status: "V",
+        },
+      ],
+    });
+    insert(outbox, voidEvent(4, { payload, createdAt: "2026-10-07 11:59:59" }));
+    insert(outbox, voidEvent(5, { payload, createdAt: "2026-10-07 12:00:00" }));
+
+    for (const scope of [financeScope, { userId: 9001 }]) {
+      const report = await getFinanceStandardReport(
+        96,
+        { ...october, ticketNumber: "0010000000002" },
+        scope
+      );
+      expect(report!.rows.map(row => row.voidEventId)).toEqual([
+        "synthetic-void-4",
+        "coupon-history:9000",
+      ]);
+    }
   });
 
   it("keeps real refund postings, cash/non-cash classification and currencies distinct", async () => {
