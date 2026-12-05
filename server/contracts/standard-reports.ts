@@ -3,6 +3,7 @@ import { z } from "zod";
 export const reportFilterKeySchema = z.enum([
   "startDate",
   "endDate",
+  "asOf",
   "flightId",
   "bookingReference",
   "ticketNumber",
@@ -17,6 +18,7 @@ export const standardReportFiltersSchema = z
   .object({
     startDate: z.string().date().optional(),
     endDate: z.string().date().optional(),
+    asOf: z.string().date().optional(),
     flightId: z.number().int().positive().optional(),
     bookingReference: z.string().trim().min(1).max(32).optional(),
     ticketNumber: z.string().trim().min(1).max(32).optional(),

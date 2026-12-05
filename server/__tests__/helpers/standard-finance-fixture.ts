@@ -19,6 +19,7 @@ import {
   paymentHistory,
   payments,
   ticketCoupons,
+  ticketCouponHistory,
   travelAgents,
 } from "../../../drizzle/schema";
 
@@ -41,6 +42,7 @@ export const financeFixtureTables = [
   paymentHistory,
   payments,
   ticketCoupons,
+  ticketCouponHistory,
   travelAgents,
 ];
 export type FixtureValues = Record<string, string | number | null>;

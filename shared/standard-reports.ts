@@ -4,6 +4,7 @@ export type StandardReportAvailability = "available" | "partial" | "blocked";
 export type StandardReportFilterKey =
   | "startDate"
   | "endDate"
+  | "asOf"
   | "flightId"
   | "bookingReference"
   | "ticketNumber"
@@ -17,6 +18,8 @@ export type StandardReportFilterKey =
 export interface StandardReportFilters {
   startDate?: string;
   endDate?: string;
+  /** Optional end-of-UTC-day observation cutoff; report 94 only. */
+  asOf?: string;
   flightId?: number;
   bookingReference?: string;
   ticketNumber?: string;

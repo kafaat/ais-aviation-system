@@ -1,0 +1,812 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-05",
+  "display_timezone": "Asia/Aden",
+  "finding": "CAP-01",
+  "status": "partial",
+  "pull_request": "https://github.com/kafaat/ais-aviation-system/pull/432",
+  "previous_head_sha": "62dca70e5e39db607d1b0e01bd436457cc4e50d7",
+  "tested_implementation_sha": "571c23fd9da8cf960ac2e986ed22c33a17ad2ae6",
+  "tested_tree_sha": "3e59b9d5d404ac00c8c4856fb12b3513b7b0ca8b",
+  "code_upload_tree_verified": true,
+  "environment": {
+    "node": "24.22.3",
+    "pnpm": "10.34.5",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12",
+    "eslint": "9.39.5",
+    "prettier": "3.10.1",
+    "dependency_lock": "pnpm-lock.yaml",
+    "frozen_lockfile": true,
+    "mysql_distribution": "Conda Forge local Linux runtimes",
+    "ci_docker_image_equivalence_claimed": false,
+    "database": "disposable local synthetic fixtures",
+    "redis_acceptance": "not_executed",
+    "whole_program_node_heap_limit_mib": 4096
+  },
+  "distinct_passing_cases": 494,
+  "successful_case_executions": 806,
+  "counting_note": "338 selected unit/relational/UI cases plus 156 native cases; the same native cases pass on three MySQL versions and are counted once as distinct cases.",
+  "selected_unit_relational_ui": {
+    "started_at": "2026-12-05T10:25:31.033000+00:00",
+    "success": true,
+    "passed": 338,
+    "failed": 0,
+    "skipped": 0,
+    "files": [
+      {
+        "path": "server/__tests__/migration-schema-snapshot-drift.test.ts",
+        "passed": 5,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "path": "server/__tests__/standard-report-catalog.test.ts",
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "path": "server/__tests__/standard-report-independent-review.test.ts",
+        "passed": 4,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "path": "server/__tests__/standard-report-router.test.ts",
+        "passed": 20,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "path": "server/__tests__/standard-report-source-truth.test.ts",
+        "passed": 128,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "path": "server/__tests__/standard-reports-finance-relational.test.ts",
+        "passed": 22,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "path": "server/__tests__/trigger-execution-context.test.ts",
+        "passed": 55,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "path": "server/services/standard-report-schedules.test.ts",
+        "passed": 3,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "path": "server/services/standard-report-template-contract.test.ts",
+        "passed": 6,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "path": "server/services/standard-reports-commercial.test.ts",
+        "passed": 35,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "path": "server/services/standard-reports.service.test.ts",
+        "passed": 13,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "path": "server/__tests__/scripts/railway-acceptance-env.test.ts",
+        "passed": 4,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "path": "client/src/pages/admin/__tests__/StandardReports.test.tsx",
+        "passed": 42,
+        "failed": 0,
+        "skipped": 0
+      }
+    ],
+    "raw_report_sha256": "e7a4460d16730b2ab4596414bdbc678149abf79e4a4586e50b861593ca616dbb"
+  },
+  "native_by_mysql_version": {
+    "8.4.2": {
+      "started_at": "2026-12-05T10:25:32.323000+00:00",
+      "success": true,
+      "passed": 156,
+      "failed": 0,
+      "skipped": 0,
+      "files": [
+        {
+          "path": "server/__tests__/standard-report-closure-mysql.test.ts",
+          "passed": 16,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "server/__tests__/standard-report-schedules-mysql.test.ts",
+          "passed": 27,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "server/__tests__/standard-reports-available-mysql.test.ts",
+          "passed": 109,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "server/__tests__/standard-reports-finance-mysql.test.ts",
+          "passed": 4,
+          "failed": 0,
+          "skipped": 0
+        }
+      ],
+      "raw_report_sha256": "0ab2cb319734f5d14977720beac7f9f5e690b65630b9ce59c48165af66d2a34c"
+    },
+    "8.0.33": {
+      "started_at": "2026-12-05T10:31:39.657000+00:00",
+      "success": true,
+      "passed": 156,
+      "failed": 0,
+      "skipped": 0,
+      "files": [
+        {
+          "path": "server/__tests__/standard-report-closure-mysql.test.ts",
+          "passed": 16,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "server/__tests__/standard-report-schedules-mysql.test.ts",
+          "passed": 27,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "server/__tests__/standard-reports-available-mysql.test.ts",
+          "passed": 109,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "server/__tests__/standard-reports-finance-mysql.test.ts",
+          "passed": 4,
+          "failed": 0,
+          "skipped": 0
+        }
+      ],
+      "raw_report_sha256": "f7974baac7f9714b68b5af3f8176324201e4ab12f50739f84aa020efb769dd90"
+    },
+    "9.7.4": {
+      "started_at": "2026-12-05T10:31:57.203000+00:00",
+      "success": true,
+      "passed": 156,
+      "failed": 0,
+      "skipped": 0,
+      "files": [
+        {
+          "path": "server/__tests__/standard-report-closure-mysql.test.ts",
+          "passed": 16,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "server/__tests__/standard-report-schedules-mysql.test.ts",
+          "passed": 27,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "server/__tests__/standard-reports-available-mysql.test.ts",
+          "passed": 109,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "server/__tests__/standard-reports-finance-mysql.test.ts",
+          "passed": 4,
+          "failed": 0,
+          "skipped": 0
+        }
+      ],
+      "raw_report_sha256": "ff655988264d16d1047459405d72e5f5299aa8928b754d198a0405ddccc63c5b"
+    }
+  },
+  "precision_regression_red_green": [
+    {
+      "file": "server/__tests__/standard-reports-finance-relational.test.ts",
+      "test": "standard finance reports over actual relational SQL does not double count a first captured void with a second-precision outbox receipt",
+      "before": {
+        "failed": 1,
+        "passed": 0,
+        "skipped": 21,
+        "selection_note": "Only the regression was selected for the red run; other tests were intentionally unselected.",
+        "failure": "AssertionError: expected [ 'synthetic-void-4', …(2) ] to deeply equal [ 'synthetic-void-4', …(1) ]",
+        "raw_report_sha256": "120a1ef1e43824fef136b08fb16f1b859a8774233996b736239f38cf4cd0ed4e"
+      },
+      "after": [
+        {
+          "report": "unit-results.json",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "server/__tests__/standard-report-closure-mysql.test.ts",
+      "test": "CAP-01 native source and coupon history closure deduplicates the first captured void against a real second-precision outbox timestamp",
+      "before": {
+        "failed": 1,
+        "passed": 0,
+        "skipped": 15,
+        "selection_note": "Only the regression was selected for the red run; other tests were intentionally unselected.",
+        "failure": "AssertionError: expected [ 'outbox_legacy', …(2) ] to deeply equal [ 'outbox_legacy', …(1) ]",
+        "raw_report_sha256": "b03a8670df55c48547206af83dec382a3345ce54b863bbe8a030d9878a964001"
+      },
+      "after": [
+        {
+          "report": "native-results.json",
+          "status": "passed"
+        },
+        {
+          "report": "native-mysql80.json",
+          "status": "passed"
+        },
+        {
+          "report": "native-mysql97.json",
+          "status": "passed"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "name": "whole_program_typescript",
+      "reproduction_command": [
+        "node",
+        "node_modules/typescript/bin/tsc",
+        "--noEmit",
+        "--incremental",
+        "false",
+        "--pretty",
+        "false"
+      ],
+      "exit_code": 0,
+      "phase": "after_precision_fix",
+      "exit_evidence": "Completed process return code observed through exec/write_stdin; the empty output log alone is not used as proof.",
+      "raw_log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "tsconfig.e2e.json",
+      "reproduction_command": [
+        "node",
+        "node_modules/typescript/bin/tsc",
+        "-p",
+        "tsconfig.e2e.json",
+        "--noEmit",
+        "--incremental",
+        "false",
+        "--pretty",
+        "false"
+      ],
+      "exit_code": 0,
+      "phase": "before_precision_fix",
+      "exit_evidence": "Completed process return code observed through exec/write_stdin; the empty output log alone is not used as proof.",
+      "raw_log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "tsconfig.acceptance.json",
+      "reproduction_command": [
+        "node",
+        "node_modules/typescript/bin/tsc",
+        "-p",
+        "tsconfig.acceptance.json",
+        "--noEmit",
+        "--incremental",
+        "false",
+        "--pretty",
+        "false"
+      ],
+      "exit_code": 0,
+      "phase": "before_precision_fix",
+      "exit_evidence": "Completed process return code observed through exec/write_stdin; the empty output log alone is not used as proof.",
+      "raw_log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "tsconfig.scripts.json",
+      "reproduction_command": [
+        "node",
+        "node_modules/typescript/bin/tsc",
+        "-p",
+        "tsconfig.scripts.json",
+        "--noEmit",
+        "--incremental",
+        "false",
+        "--pretty",
+        "false"
+      ],
+      "exit_code": 0,
+      "phase": "before_precision_fix",
+      "exit_evidence": "Completed process return code observed through exec/write_stdin; the empty output log alone is not used as proof.",
+      "raw_log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "whole_repository_eslint",
+      "reproduction_command": [
+        "node",
+        "node_modules/eslint/bin/eslint.js",
+        ".",
+        "--max-warnings",
+        "0"
+      ],
+      "exit_code": 0,
+      "warnings": 0,
+      "phase": "after_precision_fix",
+      "raw_log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "whole_repository_prettier",
+      "reproduction_command": [
+        "node",
+        "node_modules/prettier/bin/prettier.cjs",
+        "--check",
+        "."
+      ],
+      "exit_code": 0,
+      "phase": "after_precision_fix_before_evidence_docs",
+      "output": "Checking formatting...\nAll matched files use Prettier code style!"
+    },
+    {
+      "name": "gap_closure_ledger",
+      "reproduction_command": [
+        "python",
+        "scripts/ci/check_gap_closure_ledger.py"
+      ],
+      "exit_code": 0,
+      "phase": "after_precision_fix_before_evidence_docs",
+      "output": "PASS: 38 distinct gaps, evidence guards, and 99 source-honest report classifications"
+    },
+    {
+      "name": "git_diff_check",
+      "reproduction_command": ["git", "diff", "--check"],
+      "exit_code": 0,
+      "phase": "after_precision_fix_before_evidence_docs"
+    }
+  ],
+  "migration_acceptance": [
+    {
+      "mysql": "8.0.33",
+      "steps": [
+        {
+          "step": "migrate",
+          "command": [
+            "node",
+            "--import",
+            "tsx",
+            "scripts/db/migrate.ts",
+            "migrate"
+          ],
+          "started_at": "2026-12-05T10:29:04.364144+00:00",
+          "duration_seconds": 13.574,
+          "exit_code": 0,
+          "raw_log_sha256": "fa7796a784ad3101ed9a97d899169de2816a2c53a67cd8cb784d6df9491dab19",
+          "local_log_name": "mysql80-migrate.log"
+        },
+        {
+          "step": "verify",
+          "command": [
+            "node",
+            "--import",
+            "tsx",
+            "scripts/db/migrate.ts",
+            "verify"
+          ],
+          "started_at": "2026-12-05T10:29:17.938162+00:00",
+          "duration_seconds": 1.796,
+          "exit_code": 0,
+          "raw_log_sha256": "b054cb85579b71061301da3b8539913e6d855802550a1822b8925b3a95b5226d",
+          "local_log_name": "mysql80-verify.log"
+        },
+        {
+          "step": "catalog",
+          "command": [
+            "node",
+            "--import",
+            "tsx",
+            "scripts/verify-database-schema.ts"
+          ],
+          "started_at": "2026-12-05T10:29:19.734597+00:00",
+          "duration_seconds": 1.06,
+          "exit_code": 0,
+          "raw_log_sha256": "d38a124f136c69fb5b9705cdec3c1cceea98403b5baaf197c423bd8d668c018d",
+          "local_log_name": "mysql80-catalog.log"
+        },
+        {
+          "step": "replay",
+          "command": [
+            "node",
+            "--import",
+            "tsx",
+            "scripts/db/replay-acceptance.ts"
+          ],
+          "started_at": "2026-12-05T10:29:20.794757+00:00",
+          "duration_seconds": 138.546,
+          "exit_code": 0,
+          "raw_log_sha256": "56acc64ab77961fd98d5f26abd3578daab8d9b8c4df4ca98f48c8c9a3cce3d7b",
+          "local_log_name": "mysql80-replay.log"
+        },
+        {
+          "step": "native",
+          "command": [
+            "node",
+            "node_modules/vitest/vitest.mjs",
+            "run",
+            "--project",
+            "server",
+            "server/__tests__/standard-report-closure-mysql.test.ts",
+            "server/__tests__/standard-reports-finance-mysql.test.ts",
+            "server/__tests__/standard-report-schedules-mysql.test.ts",
+            "server/__tests__/standard-reports-available-mysql.test.ts",
+            "--maxWorkers=1",
+            "--reporter=default",
+            "--reporter=json",
+            "--outputFile.json=<local-evidence-dir>/native-mysql80.json"
+          ],
+          "started_at": "2026-12-05T10:31:39.341371+00:00",
+          "duration_seconds": 14.791,
+          "exit_code": 0,
+          "raw_log_sha256": "91930ce341e64b364d1eded1d72071688e9bd615cd8ac6ba98a2023cddef33f2",
+          "local_log_name": "mysql80-native.log"
+        }
+      ],
+      "completed": true
+    },
+    {
+      "mysql": "8.4.2",
+      "exit_code": 0,
+      "command": ["node", "--import", "tsx", "scripts/db/replay-acceptance.ts"],
+      "phase": "Before the precision comparison change; migration, schema and acceptance inputs unchanged by that change.",
+      "raw_log_sha256": "fb35b8eb0415ed35fafcb68ee751ed67ae488c26a3d2555e823cb29d9d2747f2"
+    },
+    {
+      "mysql": "9.7.4",
+      "steps": [
+        {
+          "step": "migrate",
+          "command": [
+            "node",
+            "--import",
+            "tsx",
+            "scripts/db/migrate.ts",
+            "migrate"
+          ],
+          "started_at": "2026-12-05T10:29:04.446390+00:00",
+          "duration_seconds": 16.341,
+          "exit_code": 0,
+          "raw_log_sha256": "fa7796a784ad3101ed9a97d899169de2816a2c53a67cd8cb784d6df9491dab19",
+          "local_log_name": "mysql97-migrate.log"
+        },
+        {
+          "step": "verify",
+          "command": [
+            "node",
+            "--import",
+            "tsx",
+            "scripts/db/migrate.ts",
+            "verify"
+          ],
+          "started_at": "2026-12-05T10:29:20.787942+00:00",
+          "duration_seconds": 1.651,
+          "exit_code": 0,
+          "raw_log_sha256": "b054cb85579b71061301da3b8539913e6d855802550a1822b8925b3a95b5226d",
+          "local_log_name": "mysql97-verify.log"
+        },
+        {
+          "step": "catalog",
+          "command": [
+            "node",
+            "--import",
+            "tsx",
+            "scripts/verify-database-schema.ts"
+          ],
+          "started_at": "2026-12-05T10:29:22.440096+00:00",
+          "duration_seconds": 0.757,
+          "exit_code": 0,
+          "raw_log_sha256": "d38a124f136c69fb5b9705cdec3c1cceea98403b5baaf197c423bd8d668c018d",
+          "local_log_name": "mysql97-catalog.log"
+        },
+        {
+          "step": "replay",
+          "command": [
+            "node",
+            "--import",
+            "tsx",
+            "scripts/db/replay-acceptance.ts"
+          ],
+          "started_at": "2026-12-05T10:29:23.197951+00:00",
+          "duration_seconds": 153.724,
+          "exit_code": 0,
+          "raw_log_sha256": "56acc64ab77961fd98d5f26abd3578daab8d9b8c4df4ca98f48c8c9a3cce3d7b",
+          "local_log_name": "mysql97-replay.log"
+        },
+        {
+          "step": "native",
+          "command": [
+            "node",
+            "node_modules/vitest/vitest.mjs",
+            "run",
+            "--project",
+            "server",
+            "server/__tests__/standard-report-closure-mysql.test.ts",
+            "server/__tests__/standard-reports-finance-mysql.test.ts",
+            "server/__tests__/standard-report-schedules-mysql.test.ts",
+            "server/__tests__/standard-reports-available-mysql.test.ts",
+            "--maxWorkers=1",
+            "--reporter=default",
+            "--reporter=json",
+            "--outputFile.json=<local-evidence-dir>/native-mysql97.json"
+          ],
+          "started_at": "2026-12-05T10:31:56.923316+00:00",
+          "duration_seconds": 14.162,
+          "exit_code": 0,
+          "raw_log_sha256": "ca854ebefd9c7e6c565dae11b2befec7595e1ebcf49038f82ce42a9ad5e96972",
+          "local_log_name": "mysql97-native.log"
+        }
+      ],
+      "completed": true
+    }
+  ],
+  "migration_contract": {
+    "applied_migrations": 83,
+    "application_tables": 204,
+    "stored_trigger_execution_context": "PASS",
+    "production_definer_effective_privileges": "NOT_MEASURED",
+    "production_trigger_runtime_behavior": "NOT_MEASURED",
+    "local_trigger_behavior": "Covered by the 16 native closure cases on all three versions."
+  },
+  "github_actions": {
+    "observed_date": "2026-12-05",
+    "observed_message": "GitHub Actions is currently disabled for your account.",
+    "source_url": "https://github.com/kafaat/ais-aviation-system/actions/workflows/ci-cd.yml",
+    "queried_sha": "571c23fd9da8cf960ac2e986ed22c33a17ad2ae6",
+    "workflow_runs_returned": 0,
+    "state": "blocked_account_disabled",
+    "ci_pass_claimed": false
+  },
+  "catalog": {
+    "total": 99,
+    "available": 36,
+    "partial": 35,
+    "blocked": 28,
+    "required": {
+      "total": 55,
+      "available": 29,
+      "partial": 24,
+      "blocked": 2
+    },
+    "promotions": 0
+  },
+  "acceptance": {
+    "accepted_sha": null,
+    "acceptance_run": null,
+    "operator_source_acceptance": "pending",
+    "deployment": "not_performed"
+  },
+  "evidence_scope": "Compact summaries are extracted from local Vitest JSON. Raw JSON hashes identify the source reports; raw Vitest reports themselves are not included in this repository. Full migration output and the explicit local trigger policy are included.",
+  "artifacts": {
+    "migration_replay": "migration-replay.txt",
+    "migration_replay_sha256": "deb11807d71a45ff641a3d1e428b923de248671cb6a10be06bf8364c74c24b30",
+    "local_trigger_policy": "trigger-policy.local.json",
+    "local_trigger_policy_sha256": "4cfe65a2d06d1e208944b4c38250bf650543a2099b8702beb605b018a0794ac6"
+  },
+  "source_files_at_tested_commit": [
+    {
+      "path": ".github/workflows/production-gates.yml",
+      "sha256": "5ee8c96ac0a2734e4e691b736a651cd710794fb0ae6785aa611c9ed80b594186"
+    },
+    {
+      "path": "client/src/pages/admin/StandardReports.tsx",
+      "sha256": "f99dd0cd891c880e3c2fcf22fe73069b67903e814b77bbdb2d71ee8ff00ef36b"
+    },
+    {
+      "path": "client/src/pages/admin/__tests__/StandardReports.test.tsx",
+      "sha256": "c5520350033dd82c7262383ad97f32d2dad8b5bafae5be49f71d7c9afc05b584"
+    },
+    {
+      "path": "client/src/pages/admin/standard-report-copy.ts",
+      "sha256": "b8c5dd1d64d3ea80a275a4f577ffb9083dd1404b17ed8c19367c583c9af23d71"
+    },
+    {
+      "path": "docs/audits/reporting-completion-20261104/catalog.json",
+      "sha256": "db4f8cf14bb2aa21887a8cc29b9982071681bea66e2f2d9615c8e8ef0523b131"
+    },
+    {
+      "path": "docs/remediation/2026-12-04-partial-report-source-closure.md",
+      "sha256": "69af8c5ab57300cf45a4e7c8a5f2853d83c44227efadaa006f8e5e6037658a30"
+    },
+    {
+      "path": "docs/remediation/2026-12-04-report-source-matrix.json",
+      "sha256": "d91a320ec8433bcfe17291e18d49fea4186c72fc20696fadbeda0f4ef69f1f7e"
+    },
+    {
+      "path": "docs/remediation/20261104-report-source-acceptance-ledger.md",
+      "sha256": "c22db6f45c7f5fe688204a871a4ea400eca0ce8266c4c373d26fdd0b87107d36"
+    },
+    {
+      "path": "docs/remediation/coverage-closure-ledger.json",
+      "sha256": "ba3b3564196579c0706c3a852da6e1d2499c7b8b5d6844fc0112948a3c4cb4f1"
+    },
+    {
+      "path": "drizzle/0082_coupon_reporting_history.sql",
+      "sha256": "2813c0594ea8cc3cb8178cbb11c0be8d7eb3679da036bbdf9c568013f967a86c"
+    },
+    {
+      "path": "drizzle/meta/0082_snapshot.json",
+      "sha256": "a23fe94cc5868745d4618f5eb9bc967ae43a2df0d71d23ca3937d8c5582d371f"
+    },
+    {
+      "path": "drizzle/meta/_journal.json",
+      "sha256": "e597ac71f3a6642b3e87552a4540414ffc880607cdb9d929dac5d9f5572aa663"
+    },
+    {
+      "path": "drizzle/schema.ts",
+      "sha256": "e4bde468b383e27a885d30d06186de00088ecc6ad9b549e60397781d43bbd05b"
+    },
+    {
+      "path": "package.json",
+      "sha256": "8ea05a452fb4643a9106dd5194b118f2549b87efa162596a127492b1e50d4044"
+    },
+    {
+      "path": "pnpm-lock.yaml",
+      "sha256": "473a30792256af38595495752e552e87b66bf36bf6e18fbcdd7af6bb96fe2d52"
+    },
+    {
+      "path": "scripts/ci/check_gap_closure_ledger.py",
+      "sha256": "ce7985c5bf63f4ae54ab663cd568ba7f8c398d242a978272cdd886e6de8baf8b"
+    },
+    {
+      "path": "scripts/ci/fixtures/trigger-policy.mysql-root.json",
+      "sha256": "b0e52797b3c49b828e2d647dc21ef895c0c53538fa2d80dce5f793646f149d66"
+    },
+    {
+      "path": "scripts/db/migrate.ts",
+      "sha256": "fa0c59c3f7977b0b02885997c8867c8646c514b0888e1e6e999cd16662a51b90"
+    },
+    {
+      "path": "scripts/db/replay-acceptance.ts",
+      "sha256": "38220fb67ed81b0098025f9c3782ae2653db7ef7e5ce1ddfb7825a7927932cef"
+    },
+    {
+      "path": "scripts/verify-database-schema.ts",
+      "sha256": "10c7d8ba56db27d98d95deeaebe9ae0a5791ccedec8330da5ec803479429fa5e"
+    },
+    {
+      "path": "server/__tests__/helpers/standard-finance-fixture.ts",
+      "sha256": "3fa488c2b6e1e7a7834eb89bfb1e3ddf5c697b758d3b175c45d9698b6060285a"
+    },
+    {
+      "path": "server/__tests__/migration-schema-snapshot-drift.test.ts",
+      "sha256": "bb4ac055756c34bc278c9e689f7bf73492a99bcba350583a05e10e5475d80750"
+    },
+    {
+      "path": "server/__tests__/scripts/railway-acceptance-env.test.ts",
+      "sha256": "459efa300cc53480b1d1851946c9fa4c0bee04ac96d06d88f50a6edcb0d443a8"
+    },
+    {
+      "path": "server/__tests__/standard-report-catalog.test.ts",
+      "sha256": "7e6e4d376dfc2d7d92463d90421920d40afe97c20b0e6b623ef6264486cecca9"
+    },
+    {
+      "path": "server/__tests__/standard-report-closure-mysql.test.ts",
+      "sha256": "f22078f2a24ebe6a7a344790e0d7c17983c1aee90677d259560c8cf78bbcb080"
+    },
+    {
+      "path": "server/__tests__/standard-report-independent-review.test.ts",
+      "sha256": "d4a16415da4179a0a84196306e9a59233dc2ae20fc3bb930fb4eabc017416a86"
+    },
+    {
+      "path": "server/__tests__/standard-report-router.test.ts",
+      "sha256": "623de27ecd174d71128fe0d04e03d5d2672490f43de0209647a11e0fc90cef42"
+    },
+    {
+      "path": "server/__tests__/standard-report-schedules-mysql.test.ts",
+      "sha256": "8f58a7d0c814fcbc607eb445d32f672bb1ada7ee19bc2bb5ef7311918db6fbbf"
+    },
+    {
+      "path": "server/__tests__/standard-report-source-truth.test.ts",
+      "sha256": "48a1b094094b4e80cb416349fe5a49fd6465bfd80cd169972a1e96b443d6e856"
+    },
+    {
+      "path": "server/__tests__/standard-reports-available-mysql.test.ts",
+      "sha256": "baced3b6fa92247b588428e60ffefc753a83c32ffc3f40fc6e2be0f4b590feaf"
+    },
+    {
+      "path": "server/__tests__/standard-reports-finance-mysql.test.ts",
+      "sha256": "32317b3077759e3df11bb67ac3707328ae8411555ae57af6bdf94cc54a6d0cc3"
+    },
+    {
+      "path": "server/__tests__/standard-reports-finance-relational.test.ts",
+      "sha256": "8ee74985129e61ccf7d339f8ec325ddbf04f540c8e1056fc43740db247819090"
+    },
+    {
+      "path": "server/__tests__/trigger-execution-context.test.ts",
+      "sha256": "369d599d7464dac8fc27eb823259cfa5bb1274aa952deec24356053b93b25f8c"
+    },
+    {
+      "path": "server/contracts/standard-reports.ts",
+      "sha256": "db00ad4dc2b6a8518bfdc67fbbb3e84b5207f5d19e0c622ac6f7cf09b0aeb626"
+    },
+    {
+      "path": "server/services/standard-report-ancillary-source.ts",
+      "sha256": "24dcf6c618c2304ca6fb533272dc1081ce526004f1226c8f2445b35e531945ab"
+    },
+    {
+      "path": "server/services/standard-report-coupon-history.ts",
+      "sha256": "e9df6955e8edec3b36f708f4b4f6f7750c91dd2fdbcb55dda0685e0b1f2d4d2b"
+    },
+    {
+      "path": "server/services/standard-report-schedules.test.ts",
+      "sha256": "edd42c03746c40931e4d6f4e2480b0d28f5154da6c732cbe0836d9eda228fbec"
+    },
+    {
+      "path": "server/services/standard-report-template-contract.test.ts",
+      "sha256": "3b01d1ed68d65ed51f5176bcef3c8159199ae6c8285cc099049dfba6ed5ce900"
+    },
+    {
+      "path": "server/services/standard-reports-commercial.service.ts",
+      "sha256": "d991c95002d8e6f41abded0a81a46507713a08c156e146ab239d0c73231361cc"
+    },
+    {
+      "path": "server/services/standard-reports-commercial.test.ts",
+      "sha256": "64e546a9f1534ab841d8da03d7fecd820e145ef011065b43e036e0a8e876db7d"
+    },
+    {
+      "path": "server/services/standard-reports-finance.service.ts",
+      "sha256": "0ebea851c57a1ea2a8f6cd88f1170198661589fd85ca0bd2416228578623a0bc"
+    },
+    {
+      "path": "server/services/standard-reports.service.test.ts",
+      "sha256": "b774581317862b7b0a8e35339812f981ef5d295682ae9e3f7512fee970ba2fe6"
+    },
+    {
+      "path": "shared/standard-reports.ts",
+      "sha256": "6b177f5af9becb69c7b55211509fe4bdd59426daf5f8a5d7a6b5f6d678a6de1e"
+    },
+    {
+      "path": "tsconfig.acceptance.json",
+      "sha256": "81fa6a1e52f288b0153b7e4beb6e59861c9a170eed1ca530bfb4e2c2892141ed"
+    },
+    {
+      "path": "tsconfig.e2e.json",
+      "sha256": "b61dbf34f433e9810b81fb4a2d060dd24c2c27f93505861b796942de17be91a7"
+    },
+    {
+      "path": "tsconfig.json",
+      "sha256": "85e7ad7350e9c6d9440d4ab416212fa06ec32ababaa8de6775bd37d3404bc214"
+    },
+    {
+      "path": "tsconfig.scripts.json",
+      "sha256": "dd95b9dad5a7baf6bc732879366bb4ef17a2e07e4da5ae1f98b190da1839426a"
+    }
+  ],
+  "post_evidence_document_checks": {
+    "date": "2026-12-05",
+    "gap_closure_ledger": {
+      "exit_code": 0,
+      "result": "38 distinct gaps and 99 source-honest report classifications"
+    },
+    "artifact_and_tested_input_hashes": {
+      "result": "PASS"
+    },
+    "distinct_and_repeated_case_counts": {
+      "result": "PASS"
+    },
+    "application_code_changed_after_tested_implementation": false
+  }
+}

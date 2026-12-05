@@ -15,6 +15,7 @@ import {
   passengers,
   payments,
   ticketCoupons,
+  ticketCouponHistory,
   travelAgents,
 } from "../../drizzle/schema";
 import {
@@ -344,6 +345,52 @@ describe("standard finance reports over actual relational SQL", () => {
     });
   });
 
+  it("does not double count a first captured void with a second-precision outbox receipt", async () => {
+    database.exec("UPDATE ticket_coupons SET status='V' WHERE id=102");
+    insert(ticketCouponHistory, {
+      id: 9000,
+      couponId: 102,
+      tenantId: 101,
+      bookingId: 1,
+      passengerId: 2,
+      flightId: 1,
+      ticketNumber: "0010000000002",
+      couponNumber: 1,
+      eventKind: "transition",
+      previousStatus: "O",
+      status: "V",
+      previousFlightId: 1,
+      observedAt: "2026-10-07 12:00:00.123",
+    });
+    const payload = JSON.stringify({
+      bookingId: 1,
+      localCouponTransitions: [
+        {
+          couponId: 102,
+          passengerId: 2,
+          flightId: 1,
+          couponNumber: 1,
+          previousStatus: "O",
+          status: "V",
+        },
+      ],
+    });
+    insert(outbox, voidEvent(4, { payload, createdAt: "2026-10-07 11:59:59" }));
+    insert(outbox, voidEvent(5, { payload, createdAt: "2026-10-07 12:00:00" }));
+
+    for (const scope of [financeScope, { userId: 9001 }]) {
+      const report = await getFinanceStandardReport(
+        96,
+        { ...october, ticketNumber: "0010000000002" },
+        scope
+      );
+      expect(report!.rows.map(row => row.voidEventId)).toEqual([
+        "synthetic-void-4",
+        "coupon-history:9000",
+      ]);
+    }
+  });
+
   it("keeps real refund postings, cash/non-cash classification and currencies distinct", async () => {
     insert(financialLedger, {
       id: 1005,
@@ -597,11 +644,71 @@ describe("standard finance reports over actual relational SQL", () => {
     expect(report!.rows[0]).toMatchObject({
       itemId: 1,
       totalPriceMinor: 1500,
+      currency: null,
+      sourceComponentId: null,
+      valueSourceState: "missing_source",
       status: "refunded",
       fundingKind: "internal_booking",
       fundingReference: "ledger:1001",
       excessClassification: null,
       officeId: null,
+    });
+  });
+
+  it("derives baggage sale currency from a unique purchase source and rejects foreign passengers", async () => {
+    insert(ancillaryServices, {
+      id: 1,
+      code: "BAG",
+      name: "Bag",
+      category: "baggage",
+      currency: "USD",
+    });
+    const purchase = {
+      bookingId: 1,
+      passengerId: 1,
+      ancillaryServiceId: 1,
+      quantity: 1,
+      unitPrice: 1500,
+      totalPrice: 1500,
+      status: "active",
+      fundedAt: "2026-10-10 12:00:00",
+    };
+    insert(bookingAncillaries, { id: 1, ...purchase });
+    insert(bookingAncillaries, { id: 2, ...purchase, passengerId: 3 });
+    insert(
+      bookingFareComponents,
+      component(900, {
+        componentType: "ancillary",
+        source: "ancillary_catalog",
+        sourceReference: "1",
+        amount: 1500,
+        currency: "EUR",
+      })
+    );
+    for (const scope of [financeScope, { userId: 9001 }]) {
+      const report = await getFinanceStandardReport(71, october, scope);
+      expect(report!.rows).toHaveLength(1);
+      expect(report!.rows[0]).toMatchObject({
+        itemId: 1,
+        currency: "EUR",
+        sourceComponentId: 900,
+        valueSourceState: "matched",
+      });
+    }
+    insert(
+      bookingFareComponents,
+      component(901, {
+        componentType: "ancillary",
+        source: "ancillary_catalog",
+        sourceReference: "1",
+        amount: 1500,
+        currency: "EUR",
+      })
+    );
+    const duplicate = await getFinanceStandardReport(71, october, financeScope);
+    expect(duplicate!.rows[0]).toMatchObject({
+      currency: null,
+      valueSourceState: "ambiguous_source",
     });
   });
 

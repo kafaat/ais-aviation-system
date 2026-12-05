@@ -761,7 +761,7 @@
       "description": "Every funded ancillary purchase, by its recorded funding time, including product, booking, quantity, snapshot prices and current cancellation/refund state.",
       "filters": ["startDate", "endDate", "bookingReference", "status"],
       "limitations": [
-        "Rows are funded purchases, including authorized no-charge purchases. Product-level cash collections and net refund allocation are not independently recorded. Historic rows without funding evidence are excluded; sale-currency snapshots are unavailable and catalog currency is labelled separately."
+        "Rows are funded purchases, including authorized no-charge purchases. Product-level cash collections and net refund allocation are not independently recorded. Historic rows without funding evidence are excluded. Sale currency is recovered only from a unique, matching purchase fare component; missing or conflicting sources remain unknown. Current catalog currency is labelled separately."
       ]
     },
     {
@@ -876,11 +876,12 @@
       "title": "Reported Excess Baggage Sales",
       "category": "finance",
       "availability": "partial",
-      "description": "Funded baggage product line items with their recorded funding reference and lifecycle state.",
+      "description": "Funded baggage product line items with recorded funding provenance, matched purchase currency and lifecycle state.",
       "filters": ["startDate", "endDate", "bookingReference", "status"],
       "limitations": [
         "The system has no authoritative sales/issue-office relationship. Office is unknown; an agency or sales channel is not substituted for an office.",
-        "The product catalogue identifies baggage but does not classify airport excess-weight sales. Excess classification and net item refund allocation remain unknown."
+        "The product catalogue identifies baggage but does not classify airport excess-weight sales. Excess classification and net item refund allocation remain unknown.",
+        "Currency comes only from a unique, amount- and owner-matched ancillary_catalog component. Missing or conflicting purchase sources remain unknown."
       ]
     },
     {
@@ -1169,12 +1170,12 @@
       "title": "Ticket Coupons",
       "category": "finance",
       "availability": "partial",
-      "description": "Details of one ticket/coupon, its current state, monetary source lines and matching uplift receipt.",
+      "description": "Details of one ticket/coupon, current state, monetary source lines, matching uplift receipt and retained local state observations.",
       "filters": ["ticketNumber", "couponNumber"],
       "limitations": [
         "Ticket numbers and coupon states are AIS local document records. Local creation can materialize a legacy document; it does not prove an external carrier issue time or acceptance.",
         "Amounts are integer minor units in the stated currency. Fare components are commercial source lines, not approved tax determinations. OFFER_TAX_ESTIMATE remains an estimate. Booking-level or ambiguously mapped lines are never copied onto every coupon.",
-        "A complete immutable history of every coupon state is not yet recorded."
+        "Coupon history records local database observations from capture activation onward. Timestamps are database statement times, not transaction commit times or external event effective times. Among observations before the cutoff, event sequence determines the last recorded state. Earlier states remain unknown; no legacy events are reconstructed from current status. History is erased with a purged parent coupon. Flight schedule fields describe the stored schedule, not a reconstructed past schedule. External carrier acceptance remains separate."
       ]
     },
     {
@@ -1231,7 +1232,7 @@
       "title": "Ticket Status",
       "category": "finance",
       "availability": "partial",
-      "description": "Current states of local coupons whose document rows were created during the selected UTC period.",
+      "description": "Local coupons created during the selected UTC period, with current state or the last observed state at an explicit end-of-day UTC cutoff.",
       "filters": [
         "startDate",
         "endDate",
@@ -1241,11 +1242,13 @@
         "couponNumber",
         "origin",
         "destination",
-        "status"
+        "status",
+        "asOf"
       ],
       "limitations": [
         "Ticket numbers and coupon states are AIS local document records. Local creation can materialize a legacy document; it does not prove an external carrier issue time or acceptance.",
-        "This is current status by local record creation date, not a historical status-at-cutoff reconstruction."
+        "Coupon history records local database observations from capture activation onward. Timestamps are database statement times, not transaction commit times or external event effective times. Among observations before the cutoff, event sequence determines the last recorded state. Earlier states remain unknown; no legacy events are reconstructed from current status. History is erased with a purged parent coupon. Flight schedule fields describe the stored schedule, not a reconstructed past schedule. External carrier acceptance remains separate.",
+        "Without asOf this report shows current state. With asOf, status and sector filters apply to the last retained observation before the next UTC midnight. A coupon without such an observation has unknown historical state and sector."
       ]
     },
     {
@@ -1282,7 +1285,8 @@
         "flightId"
       ],
       "limitations": [
-        "Reads retained transactional outbox closure receipts. Legacy changes without receipts and pruned outbox history cannot be reconstructed; current V state is not substituted for a void event."
+        "Reads transactional coupon history after capture activation and older retained outbox closure receipts as a fallback. Only outbox seconds entirely before the first retained observation are used; an overlapping second has unknown ordering and is excluded to avoid double counting. Legacy changes without either source cannot be reconstructed; current V state is not substituted for a void event.",
+        "Coupon history records local database observations from capture activation onward. Timestamps are database statement times, not transaction commit times or external event effective times. Among observations before the cutoff, event sequence determines the last recorded state. Earlier states remain unknown; no legacy events are reconstructed from current status. History is erased with a purged parent coupon. Flight schedule fields describe the stored schedule, not a reconstructed past schedule. External carrier acceptance remains separate."
       ]
     },
     {
@@ -1427,5 +1431,11 @@
     "97": "optional",
     "98": "optional",
     "99": "planned"
+  },
+  "last_update": {
+    "date": "2026-12-05",
+    "base_sha": "571c23fd9da8cf960ac2e986ed22c33a17ad2ae6",
+    "evidence": "docs/remediation/2026-12-05-partial-report-verification.md",
+    "availability_changed": false
   }
 }
