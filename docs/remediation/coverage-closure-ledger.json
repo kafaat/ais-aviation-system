@@ -1249,7 +1249,7 @@
         "server/services/standard-reports-commercial.test.ts",
         "server/__tests__/standard-reports-finance-relational.test.ts"
       ],
-      "followup_state": "local_purchase_currency_and_coupon_observation_sources_added_acceptance_pending",
+      "followup_state": "local_sources_and_precision_fix_verified_ci_and_operator_acceptance_pending",
       "remaining_acceptance": [
         "The 35 partial reports still require their documented missing data, dimensions or history and independent closure conditions before promotion.",
         "The 28 blocked reports still require authoritative sources or external acceptance receipts, followed by implementation and acceptance. Preserve explicit refusal until then."
@@ -1260,7 +1260,9 @@
       "decision": "docs/decisions/2026-11-10-gap-closure-decisions.md section 3: product_scope dimension added to the catalog; the owner classified all 99 reports on 2026-11-15 (#349: 55 required, 17 planned, 22 optional, 5 out_of_scope); availability flags unchanged; first sources: sales-office assignments, document-validity policy, GDS receipts.",
       "additional_evidence": [
         "docs/remediation/2026-12-04-partial-report-source-closure.md",
-        "docs/remediation/2026-12-04-report-source-matrix.json"
+        "docs/remediation/2026-12-04-report-source-matrix.json",
+        "docs/remediation/2026-12-05-partial-report-verification.md",
+        "docs/remediation/evidence/2026-12-05-partial-reports/validation.json"
       ],
       "local_source_progress": {
         "date": "2026-12-04",
@@ -1273,10 +1275,34 @@
         "implementation_sha": "70ea85b316e98f9f63f9b5c8974d541df2c8cb83",
         "ci_state": "not_started_github_actions_account_disabled",
         "remaining_validation": [
+          "Required CI gates on the current pull request head after the account-level Actions block is resolved.",
+          "Operator-approved source data, policies and external receipts required by each report before operational acceptance or promotion."
+        ],
+        "previous_remaining_validation_2026_12_04": [
           "Full TypeScript check: local process exceeded available resources; no completed result.",
           "Full migration acceptance: local process was killed before all stages completed; no completed result.",
           "Required CI gates on the current pull request head after the account-level Actions block is resolved."
-        ]
+        ],
+        "validation_updated_date": "2026-12-05"
+      },
+      "verification_followup": {
+        "date": "2026-12-05",
+        "implementation_sha": "571c23fd9da8cf960ac2e986ed22c33a17ad2ae6",
+        "tested_tree_sha": "3e59b9d5d404ac00c8c4856fb12b3513b7b0ca8b",
+        "evidence": "docs/remediation/2026-12-05-partial-report-verification.md",
+        "receipt": "docs/remediation/evidence/2026-12-05-partial-reports/validation.json",
+        "fix": "Exclude overlapping whole-second outbox timestamps when local coupon history begins; preserve only provably older seconds.",
+        "distinct_passing_cases": 494,
+        "native_cases_per_mysql_version": {
+          "8.0.33": 156,
+          "8.4.2": 156,
+          "9.7.4": 156
+        },
+        "whole_program_typescript": "PASS",
+        "full_migration_acceptance": "PASS_LOCAL_ALL_THREE_VERSIONS",
+        "ci_state": "not_started_github_actions_account_disabled_reconfirmed_2026_12_05",
+        "availability_promotions": 0,
+        "production_activation": "not_performed"
       }
     },
     {

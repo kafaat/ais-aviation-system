@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "triggers": {
+    "supplier_finance_no_update": {
+      "sqlMode": "ERROR_FOR_DIVISION_BY_ZERO,IGNORE_SPACE,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES",
+      "definer": "root@localhost",
+      "characterSetClient": "utf8mb4",
+      "collationConnection": "utf8mb4_unicode_ci",
+      "databaseCollation": "utf8mb4_0900_ai_ci"
+    },
+    "supplier_finance_no_delete": {
+      "sqlMode": "ERROR_FOR_DIVISION_BY_ZERO,IGNORE_SPACE,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES",
+      "definer": "root@localhost",
+      "characterSetClient": "utf8mb4",
+      "collationConnection": "utf8mb4_unicode_ci",
+      "databaseCollation": "utf8mb4_0900_ai_ci"
+    },
+    "supplier_profile_initial": {
+      "sqlMode": "ERROR_FOR_DIVISION_BY_ZERO,IGNORE_SPACE,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES",
+      "definer": "root@localhost",
+      "characterSetClient": "utf8mb4",
+      "collationConnection": "utf8mb4_unicode_ci",
+      "databaseCollation": "utf8mb4_0900_ai_ci"
+    },
+    "supplier_profile_identity": {
+      "sqlMode": "ERROR_FOR_DIVISION_BY_ZERO,IGNORE_SPACE,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES",
+      "definer": "root@localhost",
+      "characterSetClient": "utf8mb4",
+      "collationConnection": "utf8mb4_unicode_ci",
+      "databaseCollation": "utf8mb4_0900_ai_ci"
+    },
+    "supplier_profile_no_delete": {
+      "sqlMode": "ERROR_FOR_DIVISION_BY_ZERO,IGNORE_SPACE,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES",
+      "definer": "root@localhost",
+      "characterSetClient": "utf8mb4",
+      "collationConnection": "utf8mb4_unicode_ci",
+      "databaseCollation": "utf8mb4_0900_ai_ci"
+    },
+    "supplier_event_parent": {
+      "sqlMode": "ERROR_FOR_DIVISION_BY_ZERO,IGNORE_SPACE,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES",
+      "definer": "root@localhost",
+      "characterSetClient": "utf8mb4",
+      "collationConnection": "utf8mb4_unicode_ci",
+      "databaseCollation": "utf8mb4_0900_ai_ci"
+    },
+    "ticket_coupon_history_insert": {
+      "sqlMode": "ERROR_FOR_DIVISION_BY_ZERO,IGNORE_SPACE,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES",
+      "definer": "root@localhost",
+      "characterSetClient": "utf8mb4",
+      "collationConnection": "utf8mb4_unicode_ci",
+      "databaseCollation": "utf8mb4_0900_ai_ci"
+    },
+    "ticket_coupon_history_update": {
+      "sqlMode": "ERROR_FOR_DIVISION_BY_ZERO,IGNORE_SPACE,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES",
+      "definer": "root@localhost",
+      "characterSetClient": "utf8mb4",
+      "collationConnection": "utf8mb4_unicode_ci",
+      "databaseCollation": "utf8mb4_0900_ai_ci"
+    },
+    "ticket_coupon_history_no_update": {
+      "sqlMode": "ERROR_FOR_DIVISION_BY_ZERO,IGNORE_SPACE,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES",
+      "definer": "root@localhost",
+      "characterSetClient": "utf8mb4",
+      "collationConnection": "utf8mb4_unicode_ci",
+      "databaseCollation": "utf8mb4_0900_ai_ci"
+    },
+    "ticket_coupon_history_no_delete": {
+      "sqlMode": "ERROR_FOR_DIVISION_BY_ZERO,IGNORE_SPACE,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES",
+      "definer": "root@localhost",
+      "characterSetClient": "utf8mb4",
+      "collationConnection": "utf8mb4_unicode_ci",
+      "databaseCollation": "utf8mb4_0900_ai_ci"
+    },
+    "ticket_coupon_history_parent_delete": {
+      "sqlMode": "ERROR_FOR_DIVISION_BY_ZERO,IGNORE_SPACE,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES",
+      "definer": "root@localhost",
+      "characterSetClient": "utf8mb4",
+      "collationConnection": "utf8mb4_unicode_ci",
+      "databaseCollation": "utf8mb4_0900_ai_ci"
+    }
+  }
+}

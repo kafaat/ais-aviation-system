@@ -1433,9 +1433,9 @@
     "99": "planned"
   },
   "last_update": {
-    "date": "2026-12-04",
-    "base_sha": "933c7efbed638104b30646274b651f7b32851bb5",
-    "evidence": "docs/remediation/2026-12-04-partial-report-source-closure.md",
+    "date": "2026-12-05",
+    "base_sha": "571c23fd9da8cf960ac2e986ed22c33a17ad2ae6",
+    "evidence": "docs/remediation/2026-12-05-partial-report-verification.md",
     "availability_changed": false
   }
 }
