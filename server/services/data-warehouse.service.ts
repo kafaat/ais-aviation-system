@@ -7,7 +7,7 @@ import {
   LINEAGE_PRODUCER,
   LINEAGE_SCHEMA_URL,
 } from "../../shared/lineage";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 /**
  * Data Warehouse Export Service
  *
@@ -27,7 +27,17 @@ import {
   warehouseExports,
   warehouseSchedules,
 } from "../../drizzle/schema";
-import { eq, and, gte, lte, desc, sql, gt, getTableColumns } from "drizzle-orm";
+import {
+  eq,
+  and,
+  gte,
+  lte,
+  desc,
+  sql,
+  gt,
+  getTableColumns,
+  isNotNull,
+} from "drizzle-orm";
 
 // ============================================================================
 // Types
@@ -114,8 +124,12 @@ export interface ExportResult {
 // ============================================================================
 // Persistent export metadata and bounded content, shared by all replicas.
 // ============================================================================
-const { content: _contentColumn, ...exportColumns } =
-  getTableColumns(warehouseExports);
+const {
+  content: _contentColumn,
+  attemptToken: _attemptToken,
+  attemptLeaseUntil: _attemptLeaseUntil,
+  ...exportColumns
+} = getTableColumns(warehouseExports);
 async function warehouseDb() {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
@@ -123,6 +137,8 @@ async function warehouseDb() {
 }
 const MAX_EXPORT_ROWS = 50_000;
 const MAX_EXPORT_BYTES = 8 * 1024 * 1024;
+const EXPORT_ATTEMPT_LEASE_SECONDS = 15 * 60;
+const EXPORT_ATTEMPT_RENEWAL_MS = 30_000;
 
 function validateIncrementalExport(
   type: ExportType,
@@ -824,6 +840,17 @@ function exportFailureMessage(error: unknown): string {
   return (detail ? `${statement} — ${detail}` : statement).slice(0, 4000);
 }
 
+async function emitExportLineage(
+  event: Parameters<typeof emitLineageEvent>[0]
+): Promise<void> {
+  try {
+    await emitLineageEvent(event);
+  } catch {
+    // The lineage recorder normally reports its own failure. Even an unexpected
+    // transport exception cannot own or invalidate a completed export artifact.
+  }
+}
+
 export async function createExportJob(
   exportType: ExportType,
   dateRange: DateRange,
@@ -853,7 +880,7 @@ export async function createExportJob(
       requestKey,
       dateRangeStart: dateRange.startDate,
       dateRangeEnd: dateRange.endDate,
-      status: "processing",
+      status: "pending",
     })
     .onDuplicateKeyUpdate({ set: { id: sql`${warehouseExports.id}` } });
   const [exportRecord] = await db
@@ -865,34 +892,92 @@ export async function createExportJob(
         : eq(warehouseExports.id, created.insertId)
     )
     .limit(1);
+  if (!exportRecord) throw new Error("Export job vanished after creation");
+  if (
+    exportRecord.createdBy !== createdBy ||
+    exportRecord.exportType !== exportType ||
+    exportRecord.format !== format
+  )
+    throw new TRPCError({
+      code: "CONFLICT",
+      message: "Export request key belongs to a different export",
+    });
   if (exportRecord.status === "completed") return exportRecord;
   dateRange = {
     startDate: exportRecord.dateRangeStart,
     endDate: exportRecord.dateRangeEnd,
   };
-  await db
+  const attemptToken = randomUUID();
+  const leaseDeadline = sql`TIMESTAMPADD(SECOND, ${EXPORT_ATTEMPT_LEASE_SECONDS}, CURRENT_TIMESTAMP(3))`;
+  const [claimed] = await db
     .update(warehouseExports)
-    .set({ status: "processing", errorMessage: null })
-    .where(eq(warehouseExports.id, exportRecord.id));
+    .set({
+      status: "processing",
+      attemptToken,
+      attemptLeaseUntil: leaseDeadline,
+      errorMessage: null,
+    })
+    .where(
+      and(
+        eq(warehouseExports.id, exportRecord.id),
+        eq(warehouseExports.status, exportRecord.status),
+        // A pre-upgrade processing row has no fenced owner. It remains in
+        // flight until operators have drained old writers and reconciled it.
+        exportRecord.status === "processing"
+          ? and(
+              isNotNull(warehouseExports.attemptToken),
+              isNotNull(warehouseExports.attemptLeaseUntil),
+              lte(warehouseExports.attemptLeaseUntil, sql`CURRENT_TIMESTAMP(3)`)
+            )
+          : undefined
+      )
+    );
+  if (claimed.affectedRows !== 1) {
+    const current = await getExportJobById(exportRecord.id);
+    if (!current) throw new Error("Export job vanished while claiming");
+    return current;
+  }
+  const fence = and(
+    eq(warehouseExports.id, exportRecord.id),
+    eq(warehouseExports.status, "processing"),
+    eq(warehouseExports.attemptToken, attemptToken),
+    gt(warehouseExports.attemptLeaseUntil, sql`CURRENT_TIMESTAMP(3)`)
+  );
+  let renewing: Promise<unknown> | undefined;
+  const renewal = setInterval(() => {
+    if (renewing) return;
+    // Failed renewal cannot authorize publication or resurrect an expired
+    // claim. Every write independently checks this token and the DB clock.
+    renewing = db
+      .update(warehouseExports)
+      .set({ attemptLeaseUntil: leaseDeadline })
+      .where(fence)
+      .catch(() => undefined)
+      .finally(() => {
+        renewing = undefined;
+      });
+  }, EXPORT_ATTEMPT_RENEWAL_MS);
+  renewal.unref();
   // One lineage run per export row, so a retried export reports the same run
   // rather than appearing as a second, unrelated one.
   const runId = exportRunId(exportRecord.id);
-  await emitLineageEvent({
-    eventType: "START",
-    runId,
-    jobName: `warehouse-export.${exportType}`,
-    inputs: EXPORT_INPUT_TABLES[exportType],
-    runFacets: {
-      dateRange: {
-        _producer: LINEAGE_PRODUCER,
-        _schemaURL: LINEAGE_SCHEMA_URL,
-        startDate: dateRange.startDate.toISOString(),
-        endDate: dateRange.endDate.toISOString(),
-      },
-    },
-  });
   // Process the export
   try {
+    // Lineage is best-effort observability; it does not own the artifact.
+    await emitExportLineage({
+      eventType: "START",
+      runId,
+      jobName: `warehouse-export.${exportType}`,
+      inputs: EXPORT_INPUT_TABLES[exportType],
+      runFacets: {
+        dateRange: {
+          _producer: LINEAGE_PRODUCER,
+          _schemaURL: LINEAGE_SCHEMA_URL,
+          startDate: dateRange.startDate.toISOString(),
+          endDate: dateRange.endDate.toISOString(),
+        },
+      },
+    });
     exportRecord.status = "processing";
 
     const options: ExportOptions = {
@@ -933,7 +1018,7 @@ export async function createExportJob(
     const checksum = createHash("sha256")
       .update(result.data, "utf8")
       .digest("hex");
-    await db
+    const [published] = await db
       .update(warehouseExports)
       .set({
         content: result.data,
@@ -942,60 +1027,69 @@ export async function createExportJob(
         recordCount: result.recordCount,
         fileSize: bytes,
         status: "completed",
-        completedAt: new Date(),
+        completedAt: sql`CURRENT_TIMESTAMP(3)`,
+        attemptToken: null,
+        attemptLeaseUntil: null,
       })
-      .where(eq(warehouseExports.id, exportRecord.id));
-    await emitLineageEvent({
-      eventType: "COMPLETE",
-      runId,
-      jobName: `warehouse-export.${exportType}`,
-      outputs: [
-        {
-          namespace: LINEAGE_NAMESPACE,
-          name: `warehouse_exports/${exportRecord.id}`,
-          facets: {
-            // The checksum is what makes the recorded output verifiable
-            // against the bytes actually served.
-            outputStatistics: {
-              _producer: LINEAGE_PRODUCER,
-              _schemaURL: LINEAGE_SCHEMA_URL,
-              rowCount: result.recordCount,
-              size: bytes,
-            },
-            checksum: {
-              _producer: LINEAGE_PRODUCER,
-              _schemaURL: LINEAGE_SCHEMA_URL,
-              algorithm: "sha256",
-              value: checksum,
+      .where(fence);
+    if (published.affectedRows === 1)
+      await emitExportLineage({
+        eventType: "COMPLETE",
+        runId,
+        jobName: `warehouse-export.${exportType}`,
+        outputs: [
+          {
+            namespace: LINEAGE_NAMESPACE,
+            name: `warehouse_exports/${exportRecord.id}`,
+            facets: {
+              // The checksum is what makes the recorded output verifiable
+              // against the bytes actually served.
+              outputStatistics: {
+                _producer: LINEAGE_PRODUCER,
+                _schemaURL: LINEAGE_SCHEMA_URL,
+                rowCount: result.recordCount,
+                size: bytes,
+              },
+              checksum: {
+                _producer: LINEAGE_PRODUCER,
+                _schemaURL: LINEAGE_SCHEMA_URL,
+                algorithm: "sha256",
+                value: checksum,
+              },
             },
           },
-        },
-      ],
-    });
+        ],
+      });
   } catch (error) {
-    await db
+    const [failed] = await db
       .update(warehouseExports)
       .set({
         status: "failed",
         errorMessage: exportFailureMessage(error),
+        attemptToken: null,
+        attemptLeaseUntil: null,
       })
-      .where(eq(warehouseExports.id, exportRecord.id));
-    await emitLineageEvent({
-      eventType: "FAIL",
-      runId,
-      jobName: `warehouse-export.${exportType}`,
-      runFacets: {
-        errorMessage: {
-          _producer: LINEAGE_PRODUCER,
-          _schemaURL: LINEAGE_SCHEMA_URL,
-          message:
-            error instanceof Error
-              ? error.message.slice(0, 500)
-              : "Export failed",
-          programmingLanguage: "typescript",
+      .where(fence);
+    if (failed.affectedRows === 1)
+      await emitExportLineage({
+        eventType: "FAIL",
+        runId,
+        jobName: `warehouse-export.${exportType}`,
+        runFacets: {
+          errorMessage: {
+            _producer: LINEAGE_PRODUCER,
+            _schemaURL: LINEAGE_SCHEMA_URL,
+            message:
+              error instanceof Error
+                ? error.message.slice(0, 500)
+                : "Export failed",
+            programmingLanguage: "typescript",
+          },
         },
-      },
-    });
+      });
+  } finally {
+    clearInterval(renewal);
+    await renewing;
   }
   const job = await getExportJobById(exportRecord.id);
   if (!job)
