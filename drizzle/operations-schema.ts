@@ -418,6 +418,8 @@ export const warehouseExports = mysqlTable(
     fileSize: int("fileSize").notNull().default(0),
     createdBy: int("createdBy").notNull(),
     requestKey: varchar("requestKey", { length: 191 }),
+    attemptToken: varchar("attemptToken", { length: 36 }),
+    attemptLeaseUntil: datetime("attemptLeaseUntil", { fsp: 3 }),
     checksum: varchar("checksum", { length: 64 }),
     content: longtext("content"),
     errorMessage: text("errorMessage"),

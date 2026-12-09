@@ -75,26 +75,64 @@ export async function readOperationsDashboard(tenantId: number | null) {
     )
     .orderBy(asc(flightCancellationJobs.createdAt))
     .limit(100);
-  const sources = [];
-  for (const source of getAviationSources().filter(
+  const registeredSources = getAviationSources().filter(
     s => tenantId === null || s.tenantId === tenantId
-  )) {
-    const [last] = await db
-      .select({
-        observedAt: aviationEvidence.observedAt,
-        receivedAt: aviationEvidence.receivedAt,
-        kind: aviationEvidence.kind,
-      })
-      .from(aviationEvidence)
-      .where(
-        and(
-          eq(aviationEvidence.sourceId, source.sourceId),
-          sql`${aviationEvidence.tenantId} <=> ${source.tenantId}`
+  );
+  const latestBySource = new Map<
+    number,
+    { observedAt: Date; receivedAt: Date }
+  >();
+  if (registeredSources.length) {
+    // One statement returns at most one row per source, without fetching its
+    // history. Carry registry positions through the database match: JS string
+    // equality must not override the stored sourceId collation. Each bounded
+    // branch retains the source index lookup and uses id to break receipt ties.
+    const sourceReads = registeredSources.map((source, position) => {
+      const last = db
+        .select({
+          sourcePosition: sql<number>`${position}`.as("source_position"),
+          observedAt: aviationEvidence.observedAt,
+          receivedAt: aviationEvidence.receivedAt,
+        })
+        .from(aviationEvidence)
+        .where(
+          and(
+            eq(aviationEvidence.sourceId, source.sourceId),
+            sql`${aviationEvidence.tenantId} <=> ${source.tenantId}`
+          )
         )
-      )
-      .orderBy(desc(aviationEvidence.receivedAt))
-      .limit(1);
-    sources.push({
+        .orderBy(desc(aviationEvidence.receivedAt), desc(aviationEvidence.id))
+        .limit(1)
+        .as(`source_evidence_${position}`);
+      return db
+        .select({
+          sourcePosition: last.sourcePosition,
+          observedAt: last.observedAt,
+          receivedAt: last.receivedAt,
+        })
+        .from(last)
+        .getSQL();
+    });
+    const latest = await db
+      .select({
+        sourcePosition: sql<number>`latest_sources.source_position`.mapWith(
+          Number
+        ),
+        observedAt: sql<Date>`latest_sources.observedAt`.mapWith(
+          aviationEvidence.observedAt
+        ),
+        receivedAt: sql<Date>`latest_sources.receivedAt`.mapWith(
+          aviationEvidence.receivedAt
+        ),
+      })
+      .from(
+        sql`(${sql.join(sourceReads, sql` union all `)}) as latest_sources`
+      );
+    for (const row of latest) latestBySource.set(row.sourcePosition, row);
+  }
+  const sources = registeredSources.map((source, position) => {
+    const last = latestBySource.get(position);
+    return {
       sourceId: source.sourceId,
       capabilities: source.capabilities,
       validUntil: source.validUntil,
@@ -103,8 +141,8 @@ export async function readOperationsDashboard(tenantId: number | null) {
         (process.env[source.secretEnv]?.length ?? 0) >= 32,
       lastObservedAt: last?.observedAt ?? null,
       lastReceivedAt: last?.receivedAt ?? null,
-    });
-  }
+    };
+  });
   const observations = await readDurableHealth();
   const tasks = await db.select().from(scheduledTasks);
   const { PERIODIC_JOB_CATALOG } = await import("./cron.service");
