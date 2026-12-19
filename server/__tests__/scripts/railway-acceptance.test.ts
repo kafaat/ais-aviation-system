@@ -50,6 +50,12 @@ const world = vi.hoisted(() => ({
     connections: [] as FakeMysqlConnection[],
     queries: [] as string[],
     failQuery: null as null | ((sql: string) => Error | null),
+    // A server that accepts the connection but never answers this statement.
+    stallQuery: null as null | ((sql: string) => boolean),
+    // A server whose handshake never completes.
+    stallConnect: false,
+    stalledEnds: [] as number[],
+    unboundedStalls: 0,
   },
   redis: {
     instances: [] as FakeRedisClient[],
@@ -65,6 +71,7 @@ const world = vi.hoisted(() => ({
     env: Record<string, string>;
   }>,
   report: null as Record<string, unknown> | null,
+  reportText: null as string | null,
   login: null as null | LoginReport,
 }));
 
@@ -85,11 +92,25 @@ vi.mock("mysql2/promise", async () => {
       // swallowed when the caller registered none. Mirror that.
       this.once("error", () => undefined);
     }
-    async query(input: string | { sql: string }) {
+    async query(input: string | { sql: string; timeout?: number }) {
       const sql = typeof input === "string" ? input : input.sql;
+      const timeout = typeof input === "string" ? undefined : input.timeout;
       world.mysql.queries.push(sql);
       if (this.closed) throw closedState();
       if (this.dead) throw this.dead();
+      if (world.mysql.stallQuery?.(sql)) {
+        if (timeout === undefined) {
+          world.mysql.unboundedStalls += 1;
+          return new Promise(() => undefined);
+        }
+        // mysql2's query timeout: "Query inactivity timeout".
+        await new Promise(resolve => setTimeout(resolve, timeout));
+        world.mysql.stalledEnds.push(Date.now());
+        throw Object.assign(new Error("Query inactivity timeout"), {
+          code: "PROTOCOL_SEQUENCE_TIMEOUT",
+          fatal: true,
+        });
+      }
       const injected = world.mysql.failQuery?.(sql);
       if (injected) throw injected;
       if (/^SELECT VERSION/.test(sql)) return [[{ version: "9.7.4" }], []];
@@ -105,8 +126,22 @@ vi.mock("mysql2/promise", async () => {
     }
   }
   return {
-    createConnection: async () => {
+    createConnection: async (options: { connectTimeout?: number }) => {
       world.mysql.connectAttempts.push(Date.now());
+      if (world.mysql.stallConnect) {
+        if (options.connectTimeout === undefined) {
+          world.mysql.unboundedStalls += 1;
+          return new Promise(() => undefined);
+        }
+        await new Promise(resolve =>
+          setTimeout(resolve, options.connectTimeout)
+        );
+        world.mysql.stalledEnds.push(Date.now());
+        throw Object.assign(new Error("connect ETIMEDOUT"), {
+          code: "ETIMEDOUT",
+          fatal: true,
+        });
+      }
       const failure = world.mysql.connectFailure?.(
         world.mysql.connectAttempts.length
       );
@@ -186,6 +221,7 @@ vi.mock("node:fs/promises", async importOriginal => ({
   ...(await importOriginal<typeof import("node:fs/promises")>()),
   mkdtemp: async (prefix: string) => `${prefix}fixture`,
   readFile: async () => {
+    if (world.reportText !== null) return world.reportText;
     if (!world.report)
       throw Object.assign(new Error("ENOENT: no such file"), {
         code: "ENOENT",
@@ -283,6 +319,7 @@ interface Summary {
 interface RunResult {
   exitCode: number | undefined;
   lines: string[];
+  streams: Record<"info" | "error" | "warn" | "log", string[]>;
   summary: Summary | null;
   elapsedMs: number;
 }
@@ -290,13 +327,19 @@ interface RunResult {
 async function runRunner(): Promise<RunResult> {
   vi.resetModules();
   const lines: string[] = [];
+  const streams: RunResult["streams"] = {
+    info: [],
+    error: [],
+    warn: [],
+    log: [],
+  };
   for (const method of ["info", "error", "warn", "log"] as const)
     vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
-      lines.push(
-        args
-          .map(arg => (typeof arg === "string" ? arg : inspect(arg)))
-          .join(" ")
-      );
+      const line = args
+        .map(arg => (typeof arg === "string" ? arg : inspect(arg)))
+        .join(" ");
+      lines.push(line);
+      streams[method].push(line);
     });
   const started = Date.now();
   process.exitCode = undefined;
@@ -312,6 +355,7 @@ async function runRunner(): Promise<RunResult> {
   const result: RunResult = {
     exitCode,
     lines,
+    streams,
     summary: summaries.length
       ? (JSON.parse(summaries[0].slice(SUMMARY.length)) as Summary)
       : null,
@@ -353,6 +397,10 @@ beforeEach(() => {
   world.mysql.connections = [];
   world.mysql.queries = [];
   world.mysql.failQuery = null;
+  world.mysql.stallQuery = null;
+  world.mysql.stallConnect = false;
+  world.mysql.stalledEnds = [];
+  world.mysql.unboundedStalls = 0;
   world.redis.instances = [];
   world.redis.connectError = null;
   world.redis.flushes = [];
@@ -361,6 +409,7 @@ beforeEach(() => {
   world.onChild = null;
   world.spawned = [];
   world.report = passingReport();
+  world.reportText = null;
   world.login = null;
 });
 
@@ -681,5 +730,381 @@ describe("railway acceptance runner: refused configuration", () => {
       redis: "not_used",
     });
     expect(world.mysql.connectAttempts).toEqual([]);
+  });
+});
+
+const normalize = (line: string) =>
+  line.replace(/node v[\d.]+/, "node vX").replace(/\d+ms\b/g, "Nms");
+const summaryLines = (lines: string[]) =>
+  lines.filter(line => line.startsWith(SUMMARY));
+const OLD_SUMMARY_KEYS = [
+  "runner",
+  "source",
+  "environment",
+  "diagnosis",
+  "webWait",
+  "web",
+  "login",
+  "timings",
+  "acceptance",
+  "exitCode",
+];
+
+describe("railway acceptance runner: all-success parity", () => {
+  it("prints the same PASS lines and keeps every earlier summary field", async () => {
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(0);
+    expect(
+      run.streams.info.filter(line => !line.startsWith(SUMMARY)).map(normalize)
+    ).toEqual([
+      "[railway-acceptance] starting on node vX, source 933c7efbed638104b30646274b651f7b32851bb5",
+      "[railway-acceptance] mysql mysql.railway.internal:3306 database=ais_acceptance_test; redis redis.railway.internal:6379 db=9",
+      "[railway-acceptance] mysql 9.7.4 (Nms), redis 8.2.13 (Nms)",
+      "[railway-acceptance] web reachable after 1 attempt(s) in Nms",
+      "[railway-acceptance] web /api/rest/health/live -> 200 (Nms)",
+      "[railway-acceptance] web /api/rest/health/ready -> 200 (Nms)",
+      "[railway-acceptance] web /api/rest/health -> 200 (Nms)",
+      "[railway-acceptance] login journey PASS: register 200, login 200, session accepted, logout 200, cleanup deleted (refresh_tokens=1, security_events=1, login_attempts=1, users=1)",
+      "[railway-acceptance] apply migration journal",
+      "[railway-acceptance] verify journal matches declared schema",
+      "[railway-acceptance] run live acceptance suite",
+      "[railway-acceptance] dropped ais_acceptance_test",
+    ]);
+    expect(
+      run.streams.error.filter(line => !line.startsWith(SUMMARY)).map(normalize)
+    ).toEqual([
+      "[railway-acceptance] starting on node vX, source 933c7efbed638104b30646274b651f7b32851bb5",
+    ]);
+    expect(run.streams.warn).toEqual([]);
+
+    const summary = run.summary as Summary;
+    expect(
+      Object.keys(summary).filter(key => OLD_SUMMARY_KEYS.includes(key))
+    ).toEqual(OLD_SUMMARY_KEYS);
+    expect(summary.web).toEqual(
+      [
+        "/api/rest/health/live",
+        "/api/rest/health/ready",
+        "/api/rest/health",
+      ].map(path => ({
+        path,
+        status: 200,
+        latencyMs: expect.any(Number),
+        body: { alive: true },
+        error: null,
+      }))
+    );
+    expect(summary.login).toEqual({
+      passed: true,
+      registerStatus: 200,
+      loginStatus: 200,
+      sessionIssued: true,
+      sessionAccepted: true,
+      logoutStatus: 200,
+      cleanup:
+        "deleted (refresh_tokens=1, security_events=1, login_attempts=1, users=1)",
+      latencyMs: 12,
+      error: null,
+    });
+    expect(summary.acceptance).toEqual({
+      completed: true,
+      passed: 172,
+      skipped: 0,
+      failedCheck: null,
+      database: "real MySQL",
+      cache: "real Redis",
+      providerCalls: 0,
+    });
+  });
+});
+
+describe("railway acceptance runner: exactly one summary", () => {
+  it.each([
+    ["the passing run", () => undefined],
+    [
+      "a missing web base URL",
+      () => vi.stubEnv("ACCEPTANCE_WEB_BASE_URL", undefined),
+    ],
+    [
+      "MySQL never ready",
+      () => {
+        world.mysql.connectFailure = () => serverShutdown();
+      },
+    ],
+    ["a refused configuration", () => vi.stubEnv("ACCEPTANCE_REDIS_DB", "0")],
+    [
+      "a failing suite",
+      () => {
+        world.children.suite = 1;
+      },
+    ],
+  ])("prints one summary per stream for %s", async (_name, arrange) => {
+    arrange();
+
+    const run = await runRunner();
+
+    expect(summaryLines(run.streams.info)).toHaveLength(1);
+    expect(summaryLines(run.streams.error)).toHaveLength(1);
+    expect(summaryLines(run.streams.error)).toEqual(
+      summaryLines(run.streams.info)
+    );
+    expect(summaryLines(run.lines)).toHaveLength(2);
+  });
+});
+
+describe("railway acceptance runner: the suite and its report", () => {
+  it("fails when the suite fails (M07)", async () => {
+    world.children.suite = 1;
+    world.report = {
+      ...passingReport(),
+      completed: false,
+      passed: 40,
+      failedCheck: "wallet payment boundary",
+    };
+
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(1);
+    const summary = run.summary as Summary;
+    expect(summary.exitCode).toBe(1);
+    expect(summary.cause).toBe("acceptance_failed");
+    expect(summary.failures).toContain("acceptance_failed");
+    expect(summary.cleanup).toEqual({ mysql: "dropped", redis: "flushed" });
+  });
+
+  it("fails when the suite exits 0 but writes no report", async () => {
+    world.report = null;
+
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(1);
+    const summary = run.summary as Summary;
+    expect(summary.cause).toBe("acceptance_report_missing");
+    expect(summary.acceptance).toBeNull();
+  });
+
+  it("fails when the report cannot be parsed", async () => {
+    world.reportText = '{"completed": true, "passed": 17';
+
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(1);
+    expect(run.summary?.cause).toBe("acceptance_report_missing");
+  });
+
+  it.each([
+    ["no counts", { completed: true }],
+    ["not completed", { ...passingReport(), completed: false }],
+    ["zero passed", { ...passingReport(), passed: 0 }],
+    ["skipped checks", { ...passingReport(), skipped: 3 }],
+    ["counts that are not numbers", { ...passingReport(), passed: "172" }],
+  ])(
+    "fails when the report has %s although the suite exits 0",
+    async (_name, report) => {
+      world.report = report;
+
+      const run = await runRunner();
+
+      expect(run.exitCode).toBe(1);
+      expect(run.summary?.cause).toBe("acceptance_report_invalid");
+    }
+  );
+
+  it("names a schema verification failure (M14)", async () => {
+    world.children.verify = 1;
+
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(1);
+    const summary = run.summary as Summary;
+    expect(summary.cause).toBe("schema_verification_failed");
+    expect(summary.failures).toEqual(["schema_verification_failed"]);
+    expect(world.spawned.map(child => child.kind)).toEqual([
+      "migrate",
+      "verify",
+    ]);
+    expect(summary.cleanup).toEqual({ mysql: "dropped", redis: "flushed" });
+  });
+
+  it("names a migration failure while MySQL stays up", async () => {
+    world.children.migrate = 1;
+
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(1);
+    const summary = run.summary as Summary;
+    expect(summary.cause).toBe("migration_failed");
+    expect(summary.failures).toEqual(["migration_failed"]);
+    expect(summary.cleanup).toEqual({ mysql: "dropped", redis: "flushed" });
+  });
+});
+
+describe("railway acceptance runner: redaction, one layer at a time", () => {
+  it.each([
+    [
+      "a configured credential on its own",
+      `auth refused while ${MYSQL_PASSWORD} was in use`,
+      MYSQL_PASSWORD,
+    ],
+    [
+      "credentials inside another URL",
+      "upstream https://svc:Hunter2-upstream@auth.internal/x failed",
+      "Hunter2-upstream",
+    ],
+    [
+      "an Authorization header",
+      "rejected Authorization: Basic c3ZjOnMzY3JldA==",
+      "c3ZjOnMzY3JldA==",
+    ],
+    [
+      "a bearer token",
+      "verification failed for Bearer opaque-token-77xQ",
+      "opaque-token-77xQ",
+    ],
+    [
+      "a Set-Cookie header",
+      "Set-Cookie: ais_rt=cookievalue-55Lm; Path=/; HttpOnly",
+      "cookievalue-55Lm",
+    ],
+    [
+      "a session id",
+      "session expired sid=s%3AsessionValue-31Kp.sig",
+      "sessionValue-31Kp",
+    ],
+    [
+      "a JWT",
+      "invalid eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.c2lnbmF0dXJlLTk5",
+      "eyJzdWIiOiI0MiJ9",
+    ],
+  ])(
+    "removes %s from the login error, the gate and the logs",
+    async (_name, serverText, secret) => {
+      world.login = {
+        passed: false,
+        registerStatus: 200,
+        loginStatus: 500,
+        sessionIssued: false,
+        sessionAccepted: false,
+        logoutStatus: null,
+        cleanup: "deleted (users=1)",
+        latencyMs: 9,
+        error: serverText,
+      };
+
+      const run = await runRunner();
+
+      expect(run.exitCode).toBe(1);
+      for (const line of run.lines) expect(line).not.toContain(secret);
+      const summary = run.summary as Summary & {
+        login: { error: string };
+      };
+      expect(summary.login.error).toContain("[redacted]");
+      expect(summary.gates?.login.reason).toContain("[redacted]");
+      expect(summary.cause).toBe("login_failed");
+    }
+  );
+});
+
+describe("railway acceptance runner: redaction of the whole summary", () => {
+  it("redacts server text in a health probe body without changing the verdict", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response("upstream error sid=s%3Abody-session-88Zt", {
+            status: 502,
+          })
+      )
+    );
+
+    const run = await runRunner();
+
+    // Health probes are evidence, never a verdict.
+    expect(run.exitCode).toBe(0);
+    for (const line of run.lines)
+      expect(line).not.toContain("body-session-88Zt");
+    expect(run.summary?.web).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          status: 502,
+          body: "upstream error sid=[redacted]",
+        }),
+      ])
+    );
+  });
+});
+
+describe("railway acceptance runner: the readiness wait is bounded", () => {
+  it("stops within 60 s against a server that connects but never answers", async () => {
+    world.mysql.stallQuery = sql => sql === "SELECT 1";
+
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(1);
+    const summary = run.summary as Summary;
+    expect(summary.cause).toBe("mysql_unavailable");
+    expect(summary.mysqlReadiness).toMatchObject({ ready: false });
+    expect(summary.mysqlReadiness?.waitedMs).toBeLessThanOrEqual(
+      READINESS_BUDGET_MS
+    );
+    expect(world.mysql.unboundedStalls).toBe(0);
+    const first = world.mysql.connectAttempts[0];
+    for (const ended of world.mysql.stalledEnds)
+      expect(ended - first).toBeLessThanOrEqual(READINESS_BUDGET_MS);
+    // The wait, then the four-second log flush, then one polling step.
+    expect(run.elapsedMs).toBeLessThanOrEqual(READINESS_BUDGET_MS + 4_500);
+  });
+
+  it("stops within 60 s against a server whose handshake never completes", async () => {
+    world.mysql.stallConnect = true;
+
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(1);
+    const summary = run.summary as Summary;
+    expect(summary.cause).toBe("mysql_unavailable");
+    expect(summary.mysqlReadiness?.waitedMs).toBeLessThanOrEqual(
+      READINESS_BUDGET_MS
+    );
+    expect(world.mysql.unboundedStalls).toBe(0);
+    const first = world.mysql.connectAttempts[0];
+    for (const ended of world.mysql.stalledEnds)
+      expect(ended - first).toBeLessThanOrEqual(READINESS_BUDGET_MS);
+  });
+
+  it("bounds the cleanup reconnection the same way", async () => {
+    let lostAt = 0;
+    world.onChild = kind => {
+      if (kind !== "suite") return;
+      lostAt = Date.now();
+      for (const connection of world.mysql.connections) {
+        connection.closed = true;
+        connection.emit(
+          "error",
+          driverError(
+            "PROTOCOL_CONNECTION_LOST",
+            0,
+            "Connection lost: The server closed the connection.",
+            { fatal: true }
+          )
+        );
+      }
+      world.mysql.stallQuery = sql => sql === "SELECT 1";
+    };
+
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(1);
+    const summary = run.summary as Summary;
+    expect(summary.cause).toBe("mysql_unavailable");
+    expect(summary.cleanup?.mysql).toBe("failed");
+    expect(world.mysql.unboundedStalls).toBe(0);
+    const cleanupStart = world.mysql.connectAttempts.find(at => at >= lostAt);
+    expect(cleanupStart).toBeDefined();
+    for (const ended of world.mysql.stalledEnds)
+      expect(ended - (cleanupStart as number)).toBeLessThanOrEqual(
+        READINESS_BUDGET_MS
+      );
   });
 });

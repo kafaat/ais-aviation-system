@@ -29,16 +29,20 @@
  *
  * Connection strings are never printed; hosts, ports and database names are.
  *
- * The verdict fails closed. Exit 0 needs all of these: the suite passed, the
+ * The verdict fails closed. Exit 0 needs all of these: the suite exited 0 and
+ * left a complete report (completed, passed > 0, skipped 0), the
  * registered-user login journey ran and passed (so `ACCEPTANCE_WEB_BASE_URL`
  * is required), the disposable database was dropped, the Redis index was
  * flushed, and MySQL stayed available. Anything else exits non-zero, and every
  * outcome, including a refused configuration or an unavailable MySQL, ends with
- * one `RAILWAY_ACCEPTANCE_SUMMARY` line that records the login gate, both
- * cleanups and a named `cause`. The only wait is a bounded, logged one for
- * MySQL to accept connections before the first query (and before the cleanup
- * DROP when the admin connection was lost); it never turns a failure into a
- * pass.
+ * one `RAILWAY_ACCEPTANCE_SUMMARY` line per stream that records the login
+ * gate, both cleanups and a named `cause`. Server and driver text is redacted
+ * (configured credentials, URL credentials, Authorization, bearer tokens,
+ * cookies, session ids and JWTs) before it is logged or summarised. The only
+ * wait is a bounded, logged one for MySQL to accept connections before the
+ * first query (and before the cleanup DROP when the admin connection was
+ * lost); every connect and probe timeout inside it ends by the same 60 s
+ * deadline, and it never turns a failure into a pass.
  */
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -81,6 +85,10 @@ const DATABASE_NAME = /^[a-z0-9_]{1,40}_test$/;
 const MYSQL_READY_BUDGET_MS = 60_000;
 const MYSQL_READY_INTERVAL_MS = 3_000;
 const MYSQL_PROBE_TIMEOUT_MS = 15_000;
+/** Timers fire late and the last failed step still has to be handled, so the
+ * probes stop this much before the budget; the wait as a whole, measured on a
+ * real clock, then stays inside {@link MYSQL_READY_BUDGET_MS}. */
+const MYSQL_READY_MARGIN_MS = 1_000;
 
 /** Driver and socket codes meaning the server is not there (stopping,
  * restarting or unreachable), as opposed to a statement it refused. */
@@ -111,6 +119,8 @@ const FAILURE_CAUSES = [
   "migration_failed",
   "schema_verification_failed",
   "acceptance_failed",
+  "acceptance_report_missing",
+  "acceptance_report_invalid",
   "login_failed",
   "login_skipped",
   "mysql_cleanup_failed",
@@ -157,10 +167,43 @@ function rememberSecret(url: URL): void {
   }
 }
 
+/** Pattern layers applied after the known secrets, each for a kind of value
+ * that can arrive in driver or server text (a login journey error, a health
+ * probe, a driver message) without being one of this runner's own secrets.
+ * Values stop at quotes, backslashes and separators, so a redaction never
+ * swallows the structure around it. */
+const REDACTIONS: ReadonlyArray<readonly [RegExp, string]> = [
+  // Credentials in any URL: scheme://user:password@host.
+  [/([a-z][a-z0-9+.-]*:\/\/)[^\s/@"'\\]+@/gi, "$1[redacted]@"],
+  // Authorization header values, whatever the scheme.
+  [/\b(authorization["']?\s*[:=]\s*["']?)[^\r\n"'\\]+/gi, "$1[redacted]"],
+  // Bearer tokens on their own.
+  [/\b(bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[redacted]"],
+  // Cookie and Set-Cookie header values, to the end of the header.
+  [/\b((?:set-)?cookie["']?\s*[:=]\s*["']?)[^\r\n"'\\]+/gi, "$1[redacted]"],
+  // Session ids and tokens written as name=value or name: value.
+  [
+    /(?<![A-Za-z0-9_.-])((?:connect\.)?sid|session(?:[_-]?(?:id|token))?|(?:access|refresh|id|csrf)[_-]?token|token|jwt)(["']?\s*[=:]\s*["']?)[^\s"'\\,;&]+/gi,
+    "$1$2[redacted]",
+  ],
+  // JWT-shaped values.
+  [/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[redacted]"],
+];
+
 function redact(text: string): string {
   let clean = text;
   for (const secret of SECRETS) clean = clean.split(secret).join("[redacted]");
-  return clean.replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1[redacted]@");
+  for (const [pattern, replacement] of REDACTIONS)
+    clean = clean.replace(pattern, replacement);
+  return clean;
+}
+
+/** Every string value in the summary passes through {@link redact}; keys and
+ * structure are left alone, so the line stays valid JSON. */
+function redactedJson(value: unknown): string {
+  return JSON.stringify(value, (_key, field: unknown) =>
+    typeof field === "string" ? redact(field) : field
+  );
 }
 
 function errorCode(error: unknown): string | null {
@@ -247,7 +290,9 @@ function run(
       },
     });
     child.on("error", error => {
-      console.error(`[railway-acceptance] ${label} failed to start`, error);
+      console.error(
+        `[railway-acceptance] ${label} failed to start: ${errorText(error)}`
+      );
       resolve(1);
     });
     child.on("exit", (code, signal) => {
@@ -295,10 +340,18 @@ type MysqlConnectResult =
   | { connection: Connection; readiness: MysqlReadiness; error: null }
   | { connection: null; readiness: MysqlReadiness; error: unknown };
 
+/** Time left before `deadline` for one connect or probe, never more than the
+ * per-step timeout: no step inside the wait can outlive the wait. */
+function boundedTimeout(deadline: number): number {
+  return Math.max(1, Math.min(MYSQL_PROBE_TIMEOUT_MS, deadline - Date.now()));
+}
+
 /** Opens a MySQL connection that has answered `SELECT 1`, retrying only
- * unavailability (shutdown in progress, refused, reset, DNS not yet back)
- * within {@link MYSQL_READY_BUDGET_MS}. Any other error, or the budget running
- * out, is returned for the caller to record; nothing here decides a verdict.
+ * unavailability (shutdown in progress, refused, reset, DNS not yet back,
+ * a server that accepts connections but does not answer). The whole wait,
+ * including every connect and probe timeout inside it, ends by
+ * {@link MYSQL_READY_BUDGET_MS}. Any other error, or the budget running out,
+ * is returned for the caller to record; nothing here decides a verdict.
  * `watch` is attached before the first query so a connection-level error can
  * never go unhandled. */
 async function connectMysql(
@@ -307,6 +360,7 @@ async function connectMysql(
   watch: (connection: Connection) => void
 ): Promise<MysqlConnectResult> {
   const started = Date.now();
+  const deadline = started + MYSQL_READY_BUDGET_MS - MYSQL_READY_MARGIN_MS;
   const readiness: MysqlReadiness = {
     ready: false,
     attempts: 0,
@@ -315,17 +369,16 @@ async function connectMysql(
   };
   for (;;) {
     readiness.attempts += 1;
-    const remaining = MYSQL_READY_BUDGET_MS - (Date.now() - started);
     let connection: Connection | null = null;
     try {
       connection = await createConnection({
         uri: url.toString(),
-        connectTimeout: Math.max(1_000, Math.min(15_000, remaining)),
+        connectTimeout: boundedTimeout(deadline),
       });
       watch(connection);
       await connection.query({
         sql: "SELECT 1",
-        timeout: MYSQL_PROBE_TIMEOUT_MS,
+        timeout: boundedTimeout(deadline),
       });
       readiness.ready = true;
       readiness.waitedMs = Date.now() - started;
@@ -340,7 +393,7 @@ async function connectMysql(
       readiness.waitedMs = Date.now() - started;
       if (
         !isMysqlUnavailable(error) ||
-        readiness.waitedMs + MYSQL_READY_INTERVAL_MS >= MYSQL_READY_BUDGET_MS
+        Date.now() + MYSQL_READY_INTERVAL_MS >= deadline
       )
         return { connection: null, readiness, error };
       console.warn(
@@ -391,7 +444,7 @@ async function probeWeb(baseUrl: URL): Promise<WebProbe[]> {
         status: null,
         latencyMs: Date.now() - started,
         body: null,
-        error: error instanceof Error ? error.message : String(error),
+        error: errorText(error),
       });
     }
     const last = probes[probes.length - 1];
@@ -464,14 +517,38 @@ async function probeLogin(
   schemaFromUrl: string
 ): Promise<LoginJourneyReport> {
   const schema = await applicationSchema(admin, schemaFromUrl);
-  const report = await runLoginJourney(
+  const journey = await runLoginJourney(
     baseUrl,
     syntheticAccountCleanup(admin, schema)
   );
+  // The error is server text and can carry a cookie, token or session id.
+  const report: LoginJourneyReport = {
+    ...journey,
+    error: journey.error === null ? null : redact(journey.error),
+  };
   console.info(
     `[railway-acceptance] login journey ${report.passed ? "PASS" : "FAIL"}: register ${report.registerStatus ?? "-"}, login ${report.loginStatus ?? "-"}, session ${report.sessionAccepted ? "accepted" : "not accepted"}, logout ${report.logoutStatus ?? "-"}, cleanup ${report.cleanup}${report.error ? `: ${report.error}` : ""}`
   );
   return report;
+}
+
+/** The suite's own report, or null when it is not a JSON object. */
+function parseReport(text: string): AcceptanceReport | null {
+  const value: unknown = JSON.parse(text);
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as AcceptanceReport)
+    : null;
+}
+
+/** A report that can back a pass: the suite completed, counted at least one
+ * passing check, and skipped none (every check in it is required). */
+function reportComplete(report: AcceptanceReport): boolean {
+  return (
+    report.completed === true &&
+    Number.isInteger(report.passed) &&
+    report.passed > 0 &&
+    report.skipped === 0
+  );
 }
 
 /** One-shot containers can exit before the platform's log shipper has read
@@ -669,7 +746,7 @@ async function main(): Promise<number> {
       webWait = await waitForWeb(webBase);
       mark("webWaitMs", waitStarted);
       console.info(
-        `[railway-acceptance] web ${webWait.reachable ? "reachable" : "unreachable"} after ${webWait.attempts} attempt(s) in ${webWait.waitedMs}ms${webWait.lastError ? `: ${webWait.lastError}` : ""}`
+        `[railway-acceptance] web ${webWait.reachable ? "reachable" : "unreachable"} after ${webWait.attempts} attempt(s) in ${webWait.waitedMs}ms${webWait.lastError ? `: ${redact(webWait.lastError)}` : ""}`
       );
       web = await probeWeb(webBase);
       const since = Date.now();
@@ -776,15 +853,22 @@ async function main(): Promise<number> {
     );
     mark("acceptanceMs", since);
     try {
-      report = JSON.parse(
-        await readFile(reportPath, "utf8")
-      ) as AcceptanceReport;
+      report = parseReport(await readFile(reportPath, "utf8"));
     } catch {
+      report = null;
+    }
+    // The exit code alone is not the verdict: a suite that exits 0 must also
+    // leave a complete report with its counts.
+    if (!report) {
       console.error("[railway-acceptance] acceptance produced no report");
+      failures.add("acceptance_report_missing");
+    } else if (!reportComplete(report)) {
+      console.error(
+        "[railway-acceptance] acceptance report is incomplete: completed, passed or skipped is missing or not a pass"
+      );
+      failures.add("acceptance_report_invalid");
     }
-    if (suiteExit !== 0) {
-      failures.add("acceptance_failed");
-    }
+    if (suiteExit !== 0) failures.add("acceptance_failed");
   };
 
   /** Drops the disposable database. This is also what tells a MySQL outage
@@ -908,7 +992,7 @@ async function main(): Promise<number> {
     const suite = suiteExit as number | null;
     if (suite === null && failures.size === 0) failures.add("runner_error");
     const named = FAILURE_CAUSES.filter(cause => failures.has(cause));
-    exitCode = named.length === 0 ? 0 : suite ? suite : 1;
+    exitCode = named.length === 0 && suite === 0 ? 0 : suite ? suite : 1;
     if (exitCode !== 0)
       console.error(`[railway-acceptance] not accepted: ${named.join(", ")}`);
 
@@ -939,7 +1023,7 @@ async function main(): Promise<number> {
       errors,
       exitCode,
     };
-    announce(`RAILWAY_ACCEPTANCE_SUMMARY ${JSON.stringify(summary)}`);
+    announce(`RAILWAY_ACCEPTANCE_SUMMARY ${redactedJson(summary)}`);
     await sleep(LOG_FLUSH_MS);
   }
   return exitCode;
