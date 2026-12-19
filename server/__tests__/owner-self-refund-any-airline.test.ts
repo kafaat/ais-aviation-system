@@ -16,6 +16,8 @@ const boundary = vi.hoisted(() => ({
   status: "pending" as string,
   refunds: [] as any[],
   create: vi.fn(),
+  listed: [] as string[],
+  beforeList: (() => undefined) as () => void,
 }));
 vi.mock("../db", () => ({ getDb: () => boundary.db }));
 vi.mock("../stripe", () => ({
@@ -26,6 +28,8 @@ vi.mock("../stripe", () => ({
         structuredClone(boundary.refunds.find(r => r.id === id)),
       list: ({ payment_intent }: { payment_intent: string }) => ({
         async *[Symbol.asyncIterator]() {
+          boundary.listed.push(payment_intent);
+          boundary.beforeList();
           for (const refund of boundary.refunds)
             if (refund.payment_intent === payment_intent)
               yield structuredClone(refund);
@@ -48,6 +52,8 @@ vi.mock("../services/notification.service", () => ({
 
 import { refundsRouter } from "../routers/refunds";
 import { processStripeEvent } from "../webhooks/stripe";
+import { createRefund } from "../services/refunds.service";
+import { processPendingSplitRefunds } from "../services/split-refund.service";
 
 type Actor = { id: number; role: string; tenantId: number | null };
 let fixture: ReturnType<typeof transactionMemory>;
@@ -95,6 +101,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   boundary.status = "pending";
   boundary.refunds = [];
+  boundary.listed = [];
+  boundary.beforeList = () => undefined;
   boundary.create.mockImplementation(
     async (
       request: Stripe.RefundCreateParams,
@@ -244,6 +252,7 @@ function seedNonrefundable() {
 function seedSplit() {
   vi.setSystemTime(new Date("2026-09-11T12:00:00Z"));
   fixture = transactionMemory({
+    tenants: [{ id: AIRLINE, status: "active" }],
     bookings: [
       {
         id: 7,
@@ -605,5 +614,216 @@ describe("refusals that stay in place", () => {
         bookingId: 7,
       })
     ).resolves.toEqual({ refundable: true });
+  });
+});
+
+// Owner decision: self-service refunds need the booking's airline to be
+// operational, the check booking creation uses (assertTenantOperational).
+// Refunds on a suspended airline's bookings stay with the platform admin. A
+// suspended airline's own users authenticate as anonymous, so a tenanted
+// owner reaches these services only directly, never through the router.
+describe("a suspended airline", () => {
+  const SUSPENDED = {
+    code: "FORBIDDEN",
+    message: "Airline tenant is not active",
+  };
+  const setAirline = (status: "active" | "suspended") => {
+    fixture.rows("tenants")[0].status = status;
+  };
+  function expectNothingMoved() {
+    expect(boundary.create).not.toHaveBeenCalled();
+    expect(boundary.listed).toEqual([]);
+    expect(fixture.rows("ordinary_booking_refunds")).toHaveLength(0);
+    expect(fixture.rows("booking_refund_plans")).toHaveLength(0);
+    expect(booking().status).toBe("confirmed");
+  }
+
+  it.each([
+    ["checkRefundable", (c: Caller) => c.checkRefundable({ bookingId: 7 })],
+    [
+      "calculateCancellationFee",
+      (c: Caller) => c.calculateCancellationFee({ bookingId: 7 }),
+    ],
+    ["create", (c: Caller) => c.create({ bookingId: 7 })],
+  ] as const)(
+    "refuses the personal owner's %s while suspended and allows it once operational",
+    async (_path, call) => {
+      seedOrdinary();
+      setAirline("suspended");
+      const owner = callerFor(personalOwner);
+      await expect(call(owner)).rejects.toMatchObject(SUSPENDED);
+      expectNothingMoved();
+      setAirline("active");
+      await expect(call(owner)).resolves.toBeTruthy();
+    }
+  );
+
+  it("refuses the zero-refund cancellation while suspended, keeping receipts readable", async () => {
+    seedNonrefundable();
+    const owner = callerFor(personalOwner);
+    const quote = await owner.calculateCancellationFee({ bookingId: 7 });
+    const confirm = () =>
+      owner.cancelWithoutRefund({
+        bookingId: 7,
+        quoteHash: quote.quoteHash,
+        confirmNoRefund: true,
+        reason: "requested_by_customer",
+      });
+    setAirline("suspended");
+    await expect(confirm()).rejects.toMatchObject(SUSPENDED);
+    expectNothingMoved();
+    setAirline("active");
+    const receipt = await confirm();
+    expect(booking().status).toBe("cancelled");
+    setAirline("suspended");
+    await expect(owner.cancellationReceipt({ bookingId: 7 })).resolves.toEqual(
+      receipt
+    );
+  });
+
+  it("refuses split cancel and resume to the owner while suspended; admin and worker continue", async () => {
+    seedSplit();
+    const owner = callerFor(personalOwner);
+    const quote = (await owner.splitCancellation({ bookingId: 7 })).quote!;
+    const cancel = () =>
+      owner.cancelSplitBooking({ bookingId: 7, quoteHash: quote.quoteHash });
+    setAirline("suspended");
+    await expect(cancel()).rejects.toMatchObject(SUSPENDED);
+    expect(fixture.rows("booking_refund_plans")).toHaveLength(0);
+    expect(booking().status).toBe("confirmed");
+    setAirline("active");
+    await cancel();
+    // Reserved before the suspension: the shares are in flight.
+    setAirline("suspended");
+    await expect(
+      owner.resumeSplitCancellation({ bookingId: 7, splitId: 1 })
+    ).rejects.toMatchObject(SUSPENDED);
+    expect(boundary.create).not.toHaveBeenCalled();
+    await callerFor({
+      id: 2,
+      role: "admin",
+      tenantId: null,
+    }).resumeSplitCancellation({ bookingId: 7, splitId: 1 });
+    expect(boundary.create).toHaveBeenCalledTimes(1);
+    // The worker completes the other share reserved before the suspension.
+    await processPendingSplitRefunds();
+    expect(
+      boundary.create.mock.calls
+        .map(([request]) => request.payment_intent)
+        .sort()
+    ).toEqual(["pi_1", "pi_2"]);
+  });
+
+  it("refuses a tenanted owner on their own suspended airline", async () => {
+    seedOrdinary();
+    setAirline("suspended");
+    await expect(
+      createRefund(
+        { bookingId: 7, userId: 9 },
+        { id: 9, role: "user", tenantId: AIRLINE }
+      )
+    ).rejects.toMatchObject(SUSPENDED);
+    expectNothingMoved();
+  });
+
+  it("keeps the platform administrator's refund on a suspended airline", async () => {
+    seedOrdinary();
+    setAirline("suspended");
+    const admin = callerFor({ id: 2, role: "admin", tenantId: null });
+    await expect(admin.checkRefundable({ bookingId: 7 })).resolves.toEqual({
+      refundable: true,
+    });
+    await expect(
+      admin.adminCreate({ bookingId: 7, userId: 9 })
+    ).resolves.toMatchObject({ amount: 5000, status: "pending" });
+    expect(boundary.create.mock.calls[0][0]).toMatchObject({
+      payment_intent: "pi_original",
+      amount: 5000,
+    });
+    expect(fixture.rows("ordinary_booking_refunds")[0]).toMatchObject({
+      actorId: 2,
+    });
+  });
+
+  it.each([
+    ["single-intent", {}],
+    [
+      "multi-intent",
+      {
+        payment_receipts: [
+          {
+            paymentIntentId: "pi_original",
+            bookingId: 7,
+            targetId: 7,
+            userId: 9,
+            kind: "booking",
+            amount: 10000,
+            refundedAmount: 0,
+            currency: "SAR",
+            settlementStatus: "applied",
+          },
+          {
+            paymentIntentId: "pi_upgrade",
+            bookingId: 7,
+            targetId: 1,
+            userId: 9,
+            kind: "modification",
+            amount: 2000,
+            refundedAmount: 0,
+            currency: "SAR",
+            settlementStatus: "applied",
+            createdAt: new Date("2030-11-01T12:00:00Z"),
+          },
+        ],
+      },
+    ],
+  ] as const)(
+    "refuses a %s cancellation under the booking lock when the suspension lands after the preflight",
+    async (kind, extra) => {
+      seedOrdinary({}, extra as Record<string, any[]>);
+      boundary.beforeList = () => setAirline("suspended");
+      const owner = callerFor(personalOwner);
+      await expect(owner.create({ bookingId: 7 })).rejects.toMatchObject(
+        SUSPENDED
+      );
+      expect(boundary.create).not.toHaveBeenCalled();
+      expect(fixture.rows("ordinary_booking_refunds")).toHaveLength(0);
+      expect(fixture.rows("ordinary_booking_refund_parts")).toHaveLength(0);
+      // The same command reserves once the airline is operational.
+      boundary.beforeList = () => undefined;
+      setAirline("active");
+      await owner.create({ bookingId: 7 });
+      expect(fixture.rows("ordinary_booking_refunds")).toHaveLength(1);
+      expect(fixture.rows("ordinary_booking_refund_parts")).toHaveLength(
+        kind === "multi-intent" ? 2 : 0
+      );
+      expect(boundary.create).toHaveBeenCalled();
+    }
+  );
+
+  it("lets settlement complete a refund already at the provider while the owner cannot push it", async () => {
+    seedOrdinary();
+    const owner = callerFor(personalOwner);
+    const quote = await owner.calculateCancellationFee({ bookingId: 7 });
+    await owner.create({ bookingId: 7, quoteHash: quote.quoteHash });
+    setAirline("suspended");
+    await expect(
+      owner.create({ bookingId: 7, quoteHash: quote.quoteHash })
+    ).rejects.toMatchObject(SUSPENDED);
+    expect(boundary.create).toHaveBeenCalledTimes(1);
+    const [refund] = boundary.refunds;
+    refund.status = "succeeded";
+    await event("evt_suspended_refund", "refund.updated", refund);
+    await event("evt_suspended_charge", "charge.refunded", {
+      id: "ch_pi_original",
+      payment_intent: "pi_original",
+      amount: 10000,
+      amount_refunded: quote.refundAmount,
+      currency: "sar",
+    });
+    expect(booking().status).toBe("cancelled");
+    expect(fixture.rows("payment_receipts")[0].refundedAmount).toBe(
+      quote.refundAmount
+    );
   });
 });

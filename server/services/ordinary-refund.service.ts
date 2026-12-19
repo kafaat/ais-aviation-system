@@ -35,6 +35,7 @@ import {
 import { recordEvent } from "./outbox.service";
 import { isAdmin } from "./rbac.service";
 import { quoteCancellationPolicy } from "./cancellation-policy.service";
+import { assertTenantOperational } from "./tenant.service";
 
 type Intent = typeof ordinaryBookingRefunds.$inferSelect;
 type Part = typeof ordinaryBookingRefundParts.$inferSelect;
@@ -114,6 +115,10 @@ export async function reserveOrdinaryRefundCancellation(
         code: "FORBIDDEN",
         message: "Cancellation owner changed; refresh the booking",
       });
+    // A suspension that lands after createRefund's preflight still refuses a
+    // non-admin here, ordered against it by the tenant share lock.
+    if (!isAdmin(input.actor.role))
+      await assertTenantOperational(tx, booking.tenantId);
     const [saved] = await tx
       .select()
       .from(ordinaryBookingRefunds)
@@ -257,6 +262,10 @@ export async function reserveOrdinaryRefundAcrossIntents(
         code: "FORBIDDEN",
         message: "Cancellation owner changed; refresh the booking",
       });
+    // A suspension that lands after createRefund's preflight still refuses a
+    // non-admin here, ordered against it by the tenant share lock.
+    if (!isAdmin(input.actor.role))
+      await assertTenantOperational(tx, booking.tenantId);
     const [saved] = await tx
       .select()
       .from(ordinaryBookingRefunds)

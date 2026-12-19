@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { bookings } from "../../drizzle/schema";
+import { bookings, tenants } from "../../drizzle/schema";
 import type { TrpcContext } from "../_core/context";
 import { authorityRelationalFixture } from "../__tests__/helpers/authority-relational-fixture";
 import { refundsRouter } from "./refunds";
@@ -105,7 +105,9 @@ describe("refund preview ownership and nullable tenant scope", () => {
     const ctx = context(role);
     ctx.tenantId = tenantId;
     if (ctx.user) ctx.user.tenantId = tenantId;
-    fixture = authorityRelationalFixture([bookings]);
+    fixture = authorityRelationalFixture([bookings, tenants]);
+    // Airlines 7 and 8 are operational (self-service refunds require it).
+    for (const id of [7, 8]) fixture.insert(tenants, { id, status: "active" });
     if (booking) fixture.insert(bookings, { id: 10, ...booking });
     mocks.getDb.mockResolvedValue(fixture.db);
     return refundsRouter.createCaller(ctx);

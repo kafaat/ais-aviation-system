@@ -294,6 +294,25 @@ nativeDescribe.sequential(
         .where(eq(schema.users.id, 9));
       const owner = await readOwner();
       expect(owner.tenantId).toBeNull();
+      // While the booking's airline is suspended the refund stays with the
+      // platform admin (owner decision); nothing is written.
+      const setAirline = (status: "active" | "suspended") =>
+        fixture.db
+          .update(schema.tenants)
+          .set({ status })
+          .where(eq(schema.tenants.id, 3));
+      await setAirline("suspended");
+      const suspended = await fixture.financialSnapshot();
+      await expect(createRefund(command, owner)).rejects.toMatchObject({
+        code: "FORBIDDEN",
+        message: "Airline tenant is not active",
+      });
+      expect(await fixture.financialSnapshot()).toEqual(suspended);
+      expect(
+        await fixture.db.select().from(schema.ordinaryBookingRefunds)
+      ).toEqual([]);
+      expect(provider.create).not.toHaveBeenCalled();
+      await setAirline("active");
       expect(await createRefund(command, owner)).toMatchObject({
         amount: quote.refundAmount,
         status: "pending",

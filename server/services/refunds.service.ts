@@ -24,6 +24,7 @@ import {
 import { stripe } from "../stripe";
 import { isAdmin } from "./rbac.service";
 import { purchaserBookingCondition } from "./access-control.service";
+import { assertTenantOperational } from "./tenant.service";
 
 export interface CreateRefundInput {
   bookingId: number;
@@ -43,7 +44,9 @@ export interface RefundActor {
  * (purchaserBookingCondition): the owner within the request tenant, or a
  * personal account with no tenant on its own booking with any airline (owner
  * decision). Staff roles get no access to other owners' bookings here; the
- * platform-admin override is unchanged. */
+ * platform-admin override is unchanged. A non-admin also needs the booking's
+ * airline to be operational: refunds on a suspended airline's bookings stay
+ * with the platform admin (owner decision). */
 export async function assertRefundBookingOwnership(
   bookingId: number,
   actor: RefundActor & { tenantId: number | null }
@@ -55,7 +58,7 @@ export async function assertRefundBookingOwnership(
       message: "Database not available",
     });
   const [booking] = await database
-    .select({ id: bookings.id })
+    .select({ id: bookings.id, tenantId: bookings.tenantId })
     .from(bookings)
     .where(
       and(
@@ -68,6 +71,8 @@ export async function assertRefundBookingOwnership(
     .limit(1);
   if (!booking)
     throw new TRPCError({ code: "NOT_FOUND", message: "Booking not found" });
+  if (!isAdmin(actor.role))
+    await assertTenantOperational(database, booking.tenantId);
 }
 
 function isActiveRefund(refund: Stripe.Refund): boolean {
@@ -249,6 +254,11 @@ export async function createRefund(
         message: "Booking not found",
       });
     }
+    // Self-service refunds need an operational airline, before any provider
+    // call; this also covers resuming a saved cancellation. The reservation
+    // repeats the check under the booking lock.
+    if (!isAdmin(actor.role))
+      await assertTenantOperational(database, booking.tenantId);
 
     if (!["paid", "refunded"].includes(booking.paymentStatus)) {
       throw new TRPCError({

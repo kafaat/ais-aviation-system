@@ -87,6 +87,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-09-11T12:00:00Z"));
   fixture = transactionMemory({
+    // The booking's airline is operational (self-service refunds require it).
+    tenants: [{ id: 3, status: "active" }],
     bookings: [
       {
         id: 7,

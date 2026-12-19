@@ -37,6 +37,7 @@ import { settleVerifiedRefund } from "./payment-settlement.service";
 import { recordEvent } from "./outbox.service";
 import { isAdmin } from "./rbac.service";
 import { purchaserBookingCondition } from "./access-control.service";
+import { assertTenantOperational } from "./tenant.service";
 
 type Actor = { id: number; role: string; tenantId?: number | null };
 type Booking = typeof bookings.$inferSelect;
@@ -369,6 +370,9 @@ export async function reserveSplitRefundCancellation(
     throw new TRPCError({ code: "BAD_REQUEST" });
   return await dbOrThrow().transaction(async tx => {
     const booking = await lockBooking(tx, input.bookingId, actor);
+    // Self-service cancellation needs an operational airline (owner decision).
+    if (!isAdmin(actor.role))
+      await assertTenantOperational(tx, booking.tenantId);
     const previous = await lockPlan(tx, booking.id);
     if (previous) {
       if (previous.refundAmount === 0 && input.confirmNoRefund !== true)
@@ -673,6 +677,10 @@ async function processItem(bookingId: number, splitId: number, actor?: Actor) {
   let noNewRefund = false;
   const item = await db.transaction(async tx => {
     const booking = await lockBooking(tx, bookingId, actor);
+    // An owner's resume needs an operational airline; the worker (no actor)
+    // keeps completing shares reserved before a suspension.
+    if (actor && !isAdmin(actor.role))
+      await assertTenantOperational(tx, booking.tenantId);
     if (!(await lockPlan(tx, bookingId)))
       throw unavailable("Cancellation plan not found");
     const item = (await lockItems(tx, bookingId)).find(

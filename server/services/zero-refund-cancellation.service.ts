@@ -25,6 +25,7 @@ import { quoteCancellationPolicy } from "./cancellation-policy.service";
 import { isAdmin } from "./rbac.service";
 import { recordEvent } from "./outbox.service";
 import { purchaserBookingCondition } from "./access-control.service";
+import { assertTenantOperational } from "./tenant.service";
 
 type Actor = { id: number; role: string; tenantId?: number | null };
 const unavailable = (message: string) =>
@@ -230,6 +231,9 @@ export async function cancelBookingWithoutRefund(
   if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
   return db.transaction(async tx => {
     const booking = await lockOwnedBooking(tx, input.bookingId, actor);
+    // Self-service cancellation needs an operational airline (owner decision).
+    if (!isAdmin(actor.role))
+      await assertTenantOperational(tx, booking.tenantId);
     const [previous] = await tx
       .select()
       .from(ordinaryBookingRefunds)
