@@ -23,9 +23,14 @@ vi.mock("../stripe", async importOriginal => ({
   },
 }));
 
+/** Source without comments, so a pinned call kept only in a comment fails. */
+function code(path: string) {
+  return readFileSync(path, "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
+}
+
 describe("refund detail authority boundary", () => {
   it("passes the authenticated actor and request tenant into refund detail lookup", () => {
-    const source = readFileSync("server/routers/refunds.ts", "utf8");
+    const source = code("server/routers/refunds.ts");
 
     expect(source).toContain("getDetails: protectedProcedure");
     expect(source).toContain("async ({ input, ctx })");
@@ -36,7 +41,7 @@ describe("refund detail authority boundary", () => {
   });
 
   it("binds non-admin refund reads to payment intent and the purchaser scope", () => {
-    const source = readFileSync("server/services/refunds.service.ts", "utf8");
+    const source = code("server/services/refunds.service.ts");
 
     expect(source).toMatch(
       /getRefundDetails\(\s*refundId: string,\s*actor: RefundActor & \{ tenantId: number \| null \}\s*\)/
@@ -54,15 +59,16 @@ describe("refund detail authority boundary", () => {
   });
 
   it("keeps unauthorized refund reads behind a not-found boundary", () => {
-    const source = readFileSync("server/services/refunds.service.ts", "utf8");
+    const source = code("server/services/refunds.service.ts");
 
     expect(source).toContain("if (!ownedBooking)");
     expect(source).toContain('message: "Refund not found"');
   });
 });
 
-// Through the router: purchaser 9 was moved from airline 3 to airline 4, and
-// account 11 is a personal account with no airline.
+// Through the router: purchaser 9 was moved from airline 3 to airline 4,
+// account 11 is a personal account with no airline, and account 13 belongs to
+// airline 7 but owns a booking with no airline.
 describe("refund detail request tenant", () => {
   let fixture: ReturnType<typeof authorityRelationalFixture>;
 
@@ -87,6 +93,7 @@ describe("refund detail request tenant", () => {
       [71, 9, 3, "pi_moved_old"],
       [72, 9, 4, "pi_moved_new"],
       [74, 11, 3, "pi_personal_a"],
+      [76, 13, null, "pi_airline_owner_null"],
     ] as const) {
       fixture.insert(bookings, {
         id,
@@ -119,6 +126,14 @@ describe("refund detail request tenant", () => {
     await expect(
       moved.getDetails({ refundId: "re_moved_new" })
     ).resolves.toMatchObject({ id: "re_moved_new", amount: 5000 });
+  });
+
+  it("refuses an airline user's refund on their own booking with no airline", async () => {
+    await expect(
+      callerFor({ id: 13, role: "user", tenantId: 7 }).getDetails({
+        refundId: "re_airline_owner_null",
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
   it("keeps a personal account's own refund on an airline readable", async () => {

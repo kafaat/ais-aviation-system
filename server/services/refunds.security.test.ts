@@ -301,8 +301,9 @@ describe("refund service authorization", () => {
 
 // The refund detail read applies the purchaser scope of the other purchaser
 // reads (purchaserBookingCondition). Purchaser 9 was moved from airline 3 to
-// airline 4; account 11 is a personal account with no airline. The predicates
-// run on the relational fixture, so the stored tenant columns decide.
+// airline 4; account 11 is a personal account with no airline; account 13
+// belongs to airline 7 but owns bookings with no airline. The predicates run
+// on the relational fixture, so the stored tenant columns decide.
 describe("refund detail purchaser scope", () => {
   let fixture: ReturnType<typeof authorityRelationalFixture>;
   const moved = { id: 9, role: "user", tenantId: 4 };
@@ -325,6 +326,8 @@ describe("refund detail purchaser scope", () => {
       [73, 9, 3, "pi_moved_legacy", false], // Legacy row: no receipt.
       [74, 11, 3, "pi_personal_a", true],
       [75, 11, 4, "pi_personal_b", true],
+      [76, 13, null, "pi_airline_owner_null", true],
+      [77, 13, null, "pi_airline_owner_legacy", false],
     ] as const) {
       fixture.insert(bookings, {
         id,
@@ -355,6 +358,18 @@ describe("refund detail purchaser scope", () => {
         message: "Refund not found",
       });
       expectNoFinancialWrites();
+    }
+  );
+
+  it.each(["re_airline_owner_null", "re_airline_owner_legacy"])(
+    "conceals %s on a booking with no airline from its owner who has an airline",
+    async refundId => {
+      await expect(
+        getRefundDetails(refundId, { id: 13, role: "user", tenantId: 7 })
+      ).rejects.toMatchObject({
+        code: "NOT_FOUND",
+        message: "Refund not found",
+      });
     }
   );
 
