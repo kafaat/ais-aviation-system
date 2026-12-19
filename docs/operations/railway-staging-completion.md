@@ -338,6 +338,22 @@ Connection strings are never printed. Hosts, ports, server versions and
 round-trip latencies are, and one `RAILWAY_ACCEPTANCE_SUMMARY` line carries the
 machine-readable result.
 
+The verdict fails closed. `ACCEPTANCE_WEB_BASE_URL` is required: without it the
+login gate is recorded as skipped and the run exits non-zero. Besides the
+earlier fields, the summary records `gates.login` (`passed`, `failed`, or
+`skipped` with a reason), `cleanup.mysql` (`dropped`, `failed` or
+`not_created`), `cleanup.redis` (`flushed`, `failed`, `not_ready` or
+`not_used`), the named `cause` with every entry in `failures`, and bounded,
+redacted `errors`. A skipped gate, a failed or not-ready cleanup, or any MySQL
+outage during the run exits non-zero; a refused configuration also ends with a
+summary. Before the first query the runner waits at most 60 seconds, logging
+each attempt, for MySQL to accept connections (`mysqlReadiness`). An outage
+later in the run ends as `mysql_unavailable`: on 13 December 2026 an
+account-wide redeploy restarted MySQL during the migration, and the summary
+showed only `exitCode=1` with the cleanup DROP failing on `ER_SERVER_SHUTDOWN`.
+The wait does not sequence deployments; starting acceptance only after MySQL is
+ready is a platform setting outside this runner.
+
 This runner does **not** replace browser or booking acceptance, provider
 acceptance (E01–E11), or the worker's own readiness. It proves that the deployed
 MySQL and Redis accept the full migration journal and the transactional

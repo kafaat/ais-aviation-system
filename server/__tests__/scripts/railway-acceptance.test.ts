@@ -1,0 +1,685 @@
+import { inspect } from "node:util";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+/**
+ * Drives `scripts/ci/railway-acceptance.ts` end to end with dependency doubles:
+ * MySQL (`mysql2/promise`), Redis (`ioredis`), the child processes, the report
+ * file, the web wait and the login journey. Nothing reaches a network or a
+ * deployment. The script runs `main()` when imported, exactly as Railway runs
+ * it, so each case imports a fresh copy and reads the `process.exitCode` and
+ * the `RAILWAY_ACCEPTANCE_SUMMARY` line it leaves behind. Time is faked so the
+ * readiness wait and the log-flush pause cost nothing.
+ */
+
+type ChildKind = "migrate" | "verify" | "suite";
+
+interface DriverError extends Error {
+  code?: string;
+  errno?: number;
+  sqlState?: string;
+  fatal?: boolean;
+}
+
+interface FakeMysqlConnection {
+  dead: (() => DriverError) | null;
+  closed: boolean;
+  emit(event: string, ...args: unknown[]): boolean;
+  listenerCount(event: string): number;
+}
+
+interface FakeRedisClient {
+  status: string;
+}
+
+interface LoginReport {
+  passed: boolean;
+  registerStatus: number | null;
+  loginStatus: number | null;
+  sessionIssued: boolean;
+  sessionAccepted: boolean;
+  logoutStatus: number | null;
+  cleanup: string;
+  latencyMs: number;
+  error: string | null;
+}
+
+const world = vi.hoisted(() => ({
+  mysql: {
+    connectAttempts: [] as number[],
+    connectFailure: null as null | ((attempt: number) => Error | null),
+    connections: [] as FakeMysqlConnection[],
+    queries: [] as string[],
+    failQuery: null as null | ((sql: string) => Error | null),
+  },
+  redis: {
+    instances: [] as FakeRedisClient[],
+    connectError: null as Error | null,
+    flushes: [] as string[],
+    flushError: null as null | ((flush: number) => Error | null),
+  },
+  children: { migrate: 0, verify: 0, suite: 0 } as Record<ChildKind, number>,
+  onChild: null as null | ((kind: ChildKind) => void),
+  spawned: [] as Array<{
+    kind: ChildKind;
+    args: string[];
+    env: Record<string, string>;
+  }>,
+  report: null as Record<string, unknown> | null,
+  login: null as null | LoginReport,
+}));
+
+vi.mock("mysql2/promise", async () => {
+  const { EventEmitter } = await import("node:events");
+  const closedState = () =>
+    Object.assign(
+      new Error("Can't add new command when connection is in closed state"),
+      { fatal: true }
+    );
+  class FakeConnection extends EventEmitter {
+    dead: (() => DriverError) | null = null;
+    closed = false;
+    constructor() {
+      super();
+      // mysql2/promise's createConnection leaves its own once('error') handler
+      // attached after the handshake, so the first connection-level error is
+      // swallowed when the caller registered none. Mirror that.
+      this.once("error", () => undefined);
+    }
+    async query(input: string | { sql: string }) {
+      const sql = typeof input === "string" ? input : input.sql;
+      world.mysql.queries.push(sql);
+      if (this.closed) throw closedState();
+      if (this.dead) throw this.dead();
+      const injected = world.mysql.failQuery?.(sql);
+      if (injected) throw injected;
+      if (/^SELECT VERSION/.test(sql)) return [[{ version: "9.7.4" }], []];
+      if (/^SELECT 1/.test(sql)) return [[{ ready: 1 }], []];
+      if (/^DELETE FROM/.test(sql)) return [{ affectedRows: 1 }, []];
+      return [{ affectedRows: 0 }, []];
+    }
+    async end() {
+      this.closed = true;
+    }
+    destroy() {
+      this.closed = true;
+    }
+  }
+  return {
+    createConnection: async () => {
+      world.mysql.connectAttempts.push(Date.now());
+      const failure = world.mysql.connectFailure?.(
+        world.mysql.connectAttempts.length
+      );
+      if (failure) throw failure;
+      const connection = new FakeConnection();
+      world.mysql.connections.push(connection);
+      return connection;
+    },
+  };
+});
+
+vi.mock("ioredis", async () => {
+  const { EventEmitter } = await import("node:events");
+  class FakeRedis extends EventEmitter {
+    status = "wait";
+    constructor() {
+      super();
+      world.redis.instances.push(this);
+    }
+    async connect() {
+      if (world.redis.connectError) {
+        this.status = "reconnecting";
+        throw world.redis.connectError;
+      }
+      this.status = "ready";
+    }
+    async ping() {
+      return "PONG";
+    }
+    async info() {
+      return "# Server\r\nredis_version:8.2.13\r\n";
+    }
+    async flushdb() {
+      world.redis.flushes.push(this.status);
+      const failure = world.redis.flushError?.(world.redis.flushes.length);
+      if (failure) throw failure;
+      return "OK";
+    }
+    async quit() {
+      this.status = "end";
+      return "OK";
+    }
+    disconnect() {
+      this.status = "end";
+    }
+  }
+  return { default: FakeRedis };
+});
+
+vi.mock("node:child_process", async () => {
+  const { EventEmitter } = await import("node:events");
+  return {
+    spawn: (
+      _command: string,
+      args: string[],
+      options: { env: Record<string, string> }
+    ) => {
+      const kind: ChildKind = args.includes(
+        "scripts/verify-transaction-boundaries.ts"
+      )
+        ? "suite"
+        : args.includes("verify")
+          ? "verify"
+          : "migrate";
+      world.spawned.push({ kind, args, env: options.env });
+      const child = new EventEmitter();
+      setImmediate(() => {
+        world.onChild?.(kind);
+        child.emit("exit", world.children[kind], null);
+      });
+      return child;
+    },
+  };
+});
+
+vi.mock("node:fs/promises", async importOriginal => ({
+  ...(await importOriginal<typeof import("node:fs/promises")>()),
+  mkdtemp: async (prefix: string) => `${prefix}fixture`,
+  readFile: async () => {
+    if (!world.report)
+      throw Object.assign(new Error("ENOENT: no such file"), {
+        code: "ENOENT",
+      });
+    return JSON.stringify(world.report);
+  },
+}));
+
+vi.mock("../../../scripts/ci/railway-web-wait", () => ({
+  LIVENESS_PATH: "/api/rest/health/live",
+  waitForWeb: async () => ({
+    reachable: true,
+    attempts: 1,
+    waitedMs: 0,
+    lastStatus: 200,
+    lastError: null,
+  }),
+}));
+
+vi.mock("../../../scripts/ci/railway-login-journey", () => ({
+  runLoginJourney: async (
+    _baseUrl: URL,
+    cleanup: (account: { email: string; userId: number }) => Promise<string>
+  ) => {
+    if (world.login) return world.login;
+    const removed = await cleanup({
+      email: "acceptance-synthetic@example.com",
+      userId: 4242,
+    });
+    return {
+      passed: true,
+      registerStatus: 200,
+      loginStatus: 200,
+      sessionIssued: true,
+      sessionAccepted: true,
+      logoutStatus: 200,
+      cleanup: removed,
+      latencyMs: 12,
+      error: null,
+    };
+  },
+}));
+
+const MYSQL_PASSWORD = "mysql-admin-Zq81vT";
+const REDIS_PASSWORD = "redis-default-Kx52pW";
+const ADMIN_URL = `mysql://root:${MYSQL_PASSWORD}@mysql.railway.internal:3306/railway`;
+const REDIS_URL = `redis://default:${REDIS_PASSWORD}@redis.railway.internal:6379`;
+const WEB_URL = "http://ais-web.railway.internal:3000";
+const SUMMARY = "RAILWAY_ACCEPTANCE_SUMMARY ";
+const READINESS_BUDGET_MS = 60_000;
+
+function driverError(
+  code: string,
+  errno: number,
+  message: string,
+  extra: Partial<DriverError> = {}
+): DriverError {
+  return Object.assign(new Error(message), { code, errno, ...extra });
+}
+
+const serverShutdown = () =>
+  driverError("ER_SERVER_SHUTDOWN", 1053, "Server shutdown in progress", {
+    sqlState: "08S01",
+    fatal: true,
+  });
+const connectionRefused = () =>
+  driverError("ECONNREFUSED", -111, "connect ECONNREFUSED 10.250.0.7:3306", {
+    fatal: true,
+  });
+
+function passingReport(): Record<string, unknown> {
+  return {
+    completed: true,
+    passed: 172,
+    skipped: 0,
+    checks: [],
+    failedCheck: null,
+    database: "real MySQL",
+    cache: "real Redis",
+    providerCalls: 0,
+  };
+}
+
+interface Summary {
+  [key: string]: unknown;
+  exitCode: number;
+  cause?: string | null;
+  failures?: string[];
+  gates?: { login: { status: string; reason: string | null } };
+  cleanup?: { mysql: string; redis: string };
+  errors?: Array<{ stage: string; code: string | null; message: string }>;
+  mysqlReadiness?: { ready: boolean; attempts: number; waitedMs: number };
+}
+
+interface RunResult {
+  exitCode: number | undefined;
+  lines: string[];
+  summary: Summary | null;
+  elapsedMs: number;
+}
+
+async function runRunner(): Promise<RunResult> {
+  vi.resetModules();
+  const lines: string[] = [];
+  for (const method of ["info", "error", "warn", "log"] as const)
+    vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+      lines.push(
+        args
+          .map(arg => (typeof arg === "string" ? arg : inspect(arg)))
+          .join(" ")
+      );
+    });
+  const started = Date.now();
+  process.exitCode = undefined;
+  await import("../../../scripts/ci/railway-acceptance");
+  for (let tick = 0; tick < 4_000 && process.exitCode === undefined; tick++) {
+    await vi.advanceTimersByTimeAsync(250);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  const exitCode =
+    process.exitCode === undefined ? undefined : Number(process.exitCode);
+  process.exitCode = undefined;
+  const summaries = lines.filter(line => line.startsWith(SUMMARY));
+  const result: RunResult = {
+    exitCode,
+    lines,
+    summary: summaries.length
+      ? (JSON.parse(summaries[0].slice(SUMMARY.length)) as Summary)
+      : null,
+    elapsedMs: Date.now() - started,
+  };
+  // No run, whatever its outcome, may print a credential.
+  for (const line of lines) {
+    expect(line).not.toContain(MYSQL_PASSWORD);
+    expect(line).not.toContain(REDIS_PASSWORD);
+  }
+  return result;
+}
+
+const drops = () =>
+  world.mysql.queries.filter(sql => sql.startsWith("DROP DATABASE"));
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  vi.stubEnv("NODE_ENV", "test");
+  vi.stubEnv("ACCEPTANCE_MYSQL_ADMIN_URL", ADMIN_URL);
+  vi.stubEnv("ACCEPTANCE_REDIS_URL", REDIS_URL);
+  vi.stubEnv("ACCEPTANCE_WEB_BASE_URL", WEB_URL);
+  vi.stubEnv("ACCEPTANCE_DB_NAME", undefined);
+  vi.stubEnv("ACCEPTANCE_REDIS_DB", undefined);
+  vi.stubEnv("AIS_TRIGGER_POLICY_FILE", undefined);
+  vi.stubEnv(
+    "RAILWAY_GIT_COMMIT_SHA",
+    "933c7efbed638104b30646274b651f7b32851bb5"
+  );
+  vi.stubEnv("RAILWAY_ENVIRONMENT_NAME", "production");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({ alive: true }, { status: 200, statusText: "OK" })
+    )
+  );
+  world.mysql.connectAttempts = [];
+  world.mysql.connectFailure = null;
+  world.mysql.connections = [];
+  world.mysql.queries = [];
+  world.mysql.failQuery = null;
+  world.redis.instances = [];
+  world.redis.connectError = null;
+  world.redis.flushes = [];
+  world.redis.flushError = null;
+  world.children = { migrate: 0, verify: 0, suite: 0 };
+  world.onChild = null;
+  world.spawned = [];
+  world.report = passingReport();
+  world.login = null;
+});
+
+afterEach(() => {
+  process.exitCode = undefined;
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("railway acceptance runner: the passing run", () => {
+  it("passes only with every gate and cleanup recorded, and keeps the existing evidence", async () => {
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(0);
+    expect(run.summary).not.toBeNull();
+    const summary = run.summary as Summary;
+    expect(summary.exitCode).toBe(0);
+    expect(summary.cause).toBeNull();
+    expect(summary.failures).toEqual([]);
+    expect(summary.gates).toEqual({
+      login: { status: "passed", reason: null },
+    });
+    expect(summary.cleanup).toEqual({ mysql: "dropped", redis: "flushed" });
+    // The fields earlier receipts carried are still there, unchanged in shape.
+    expect(summary).toMatchObject({
+      runner: "railway-acceptance",
+      source: "933c7efbed638104b30646274b651f7b32851bb5",
+      environment: "production",
+      diagnosis: {
+        mysql: { host: "mysql.railway.internal", version: "9.7.4" },
+        redis: { host: "redis.railway.internal", databaseIndex: 9 },
+      },
+      webWait: { reachable: true },
+      login: { passed: true, sessionAccepted: true },
+      acceptance: { completed: true, passed: 172, skipped: 0 },
+    });
+    expect(world.spawned.map(child => child.kind)).toEqual([
+      "migrate",
+      "verify",
+      "suite",
+    ]);
+    // The suite still gets exactly the CI variables plus PATH and HOME.
+    expect(Object.keys(world.spawned[2].env).sort()).toEqual(
+      [
+        "AIS_DISPOSABLE_DATABASE",
+        "DATABASE_URL",
+        "HOME",
+        "JWT_SECRET",
+        "LOG_LEVEL",
+        "NODE_ENV",
+        "PATH",
+        "REDIS_URL",
+      ].sort()
+    );
+    expect(drops()).toHaveLength(2);
+    expect(world.mysql.queries.at(-1)).toBe(
+      "DROP DATABASE IF EXISTS `ais_acceptance_test`"
+    );
+    expect(world.redis.flushes).toEqual(["ready", "ready"]);
+  });
+});
+
+describe("railway acceptance runner: the login gate", () => {
+  it("fails closed when ACCEPTANCE_WEB_BASE_URL is absent", async () => {
+    vi.stubEnv("ACCEPTANCE_WEB_BASE_URL", undefined);
+
+    const run = await runRunner();
+
+    expect(run.exitCode).not.toBe(0);
+    expect(run.exitCode).toBeDefined();
+    const summary = run.summary as Summary;
+    expect(summary.exitCode).toBe(run.exitCode);
+    expect(summary.gates?.login.status).toBe("skipped");
+    expect(summary.gates?.login.reason).toMatch(/ACCEPTANCE_WEB_BASE_URL/);
+    expect(summary.failures).toContain("login_skipped");
+    expect(summary.cause).toBe("login_skipped");
+    // The rest of the evidence is still gathered and cleaned up.
+    expect(summary).toMatchObject({ acceptance: { passed: 172 } });
+    expect(summary.cleanup).toEqual({ mysql: "dropped", redis: "flushed" });
+    expect(
+      run.lines.some(line =>
+        /ACCEPTANCE_WEB_BASE_URL.*(required|not accepted)/.test(line)
+      )
+    ).toBe(true);
+  });
+
+  it("records a failed login journey as failed with its reason", async () => {
+    world.login = {
+      passed: false,
+      registerStatus: 200,
+      loginStatus: 401,
+      sessionIssued: false,
+      sessionAccepted: false,
+      logoutStatus: null,
+      cleanup: "deleted (users=1)",
+      latencyMs: 30,
+      error: "auth.login returned 401",
+    };
+
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(1);
+    const summary = run.summary as Summary;
+    expect(summary.gates?.login).toEqual({
+      status: "failed",
+      reason: "auth.login returned 401",
+    });
+    expect(summary.cause).toBe("login_failed");
+  });
+});
+
+describe("railway acceptance runner: cleanup verdicts", () => {
+  it("fails when the disposable database cannot be dropped", async () => {
+    let dropCount = 0;
+    world.mysql.failQuery = sql => {
+      if (!sql.startsWith("DROP DATABASE")) return null;
+      dropCount += 1;
+      return dropCount === 2
+        ? driverError(
+            "ER_DBACCESS_DENIED_ERROR",
+            1044,
+            "Access denied for user 'root'@'%' to database 'ais_acceptance_test'"
+          )
+        : null;
+    };
+
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(1);
+    const summary = run.summary as Summary;
+    expect(summary.exitCode).toBe(1);
+    expect(summary.cleanup?.mysql).toBe("failed");
+    expect(summary.failures).toContain("mysql_cleanup_failed");
+    expect(summary.errors).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          stage: "cleanup.mysql",
+          code: "ER_DBACCESS_DENIED_ERROR",
+        }),
+      ])
+    );
+  });
+
+  it("fails when Redis is not ready for cleanup instead of skipping it", async () => {
+    world.onChild = kind => {
+      if (kind === "suite") world.redis.instances[0].status = "reconnecting";
+    };
+
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(1);
+    const summary = run.summary as Summary;
+    expect(summary.cleanup?.redis).toBe("not_ready");
+    expect(summary.failures).toContain("redis_cleanup_not_ready");
+    // Only the pre-run flush happened; nothing was sent to a non-ready client.
+    expect(world.redis.flushes).toEqual(["ready"]);
+  });
+
+  it("fails when the Redis cleanup flush throws", async () => {
+    world.redis.flushError = flush =>
+      flush === 2
+        ? new Error("READONLY You can't write against a replica.")
+        : null;
+
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(1);
+    const summary = run.summary as Summary;
+    expect(summary.cleanup?.redis).toBe("failed");
+    expect(summary.failures).toContain("redis_cleanup_failed");
+  });
+
+  it("keeps a credential echoed by a driver error out of the logs and the summary", async () => {
+    let dropCount = 0;
+    world.mysql.failQuery = sql => {
+      if (!sql.startsWith("DROP DATABASE")) return null;
+      dropCount += 1;
+      return dropCount === 2
+        ? driverError("ER_UNKNOWN", 1105, `cleanup failed against ${ADMIN_URL}`)
+        : null;
+    };
+
+    const run = await runRunner();
+
+    // runRunner already asserts no line carries either password.
+    expect(run.exitCode).toBe(1);
+    expect(run.summary?.cleanup?.mysql).toBe("failed");
+  });
+});
+
+describe("railway acceptance runner: MySQL availability", () => {
+  it("ends as a named mysql_unavailable failure when MySQL never becomes ready", async () => {
+    world.mysql.connectFailure = () => serverShutdown();
+
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(1);
+    expect(run.summary).not.toBeNull();
+    const summary = run.summary as Summary;
+    expect(summary.exitCode).toBe(1);
+    expect(summary.cause).toBe("mysql_unavailable");
+    expect(summary.cleanup).toEqual({
+      mysql: "not_created",
+      redis: "not_used",
+    });
+    expect(summary.gates?.login.status).toBe("skipped");
+    expect(summary.mysqlReadiness).toMatchObject({ ready: false });
+    expect(summary.errors).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: "ER_SERVER_SHUTDOWN" }),
+      ])
+    );
+    // A short, bounded wait: several attempts, none after the budget.
+    expect(world.mysql.connectAttempts.length).toBeGreaterThan(1);
+    const first = world.mysql.connectAttempts[0];
+    const last = world.mysql.connectAttempts.at(-1) as number;
+    expect(last - first).toBeLessThanOrEqual(READINESS_BUDGET_MS);
+    expect(world.spawned).toEqual([]);
+    expect(drops()).toEqual([]);
+  });
+
+  it("waits briefly for a restarting MySQL and then runs normally", async () => {
+    world.mysql.connectFailure = attempt =>
+      attempt === 1
+        ? serverShutdown()
+        : attempt === 2
+          ? connectionRefused()
+          : null;
+
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(0);
+    const summary = run.summary as Summary;
+    expect(summary.cause).toBeNull();
+    expect(summary.mysqlReadiness).toMatchObject({ ready: true, attempts: 3 });
+    expect(run.lines.some(line => /mysql not ready/i.test(line))).toBe(true);
+  });
+
+  it("names MySQL as the cause when it shuts down during the migration (13 December replay)", async () => {
+    let restartedAt = 0;
+    world.mysql.connectFailure = () =>
+      restartedAt && Date.now() < restartedAt ? connectionRefused() : null;
+    world.onChild = kind => {
+      if (kind !== "migrate") return;
+      for (const connection of world.mysql.connections)
+        connection.dead = serverShutdown;
+      restartedAt = Date.now() + 13_000;
+    };
+    world.children.migrate = 1;
+
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(1);
+    const summary = run.summary as Summary;
+    expect(summary.exitCode).toBe(1);
+    expect(summary.cause).toBe("mysql_unavailable");
+    expect(summary.failures).toEqual(
+      expect.arrayContaining(["mysql_unavailable", "migration_failed"])
+    );
+    expect(summary.errors).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: "ER_SERVER_SHUTDOWN" }),
+      ])
+    );
+    // MySQL came back within the bounded wait, so the disposable database was
+    // dropped over a fresh connection; the run still fails.
+    expect(summary.cleanup?.mysql).toBe("dropped");
+    expect(world.spawned.map(child => child.kind)).toEqual(["migrate"]);
+  });
+
+  it("never passes when the admin connection is lost while the suite runs", async () => {
+    world.onChild = kind => {
+      if (kind !== "suite") return;
+      for (const connection of world.mysql.connections) {
+        connection.closed = true;
+        connection.emit(
+          "error",
+          driverError(
+            "PROTOCOL_CONNECTION_LOST",
+            0,
+            "Connection lost: The server closed the connection.",
+            { fatal: true }
+          )
+        );
+      }
+    };
+
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(1);
+    const summary = run.summary as Summary;
+    expect(summary.cause).toBe("mysql_unavailable");
+    expect(summary.errors).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          stage: "mysql.connection",
+          code: "PROTOCOL_CONNECTION_LOST",
+        }),
+      ])
+    );
+    expect(summary.cleanup?.mysql).toBe("dropped");
+  });
+});
+
+describe("railway acceptance runner: refused configuration", () => {
+  it("still prints a summary with a named cause", async () => {
+    vi.stubEnv("ACCEPTANCE_REDIS_DB", "0");
+
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(1);
+    const summary = run.summary as Summary;
+    expect(summary.cause).toBe("configuration_invalid");
+    expect(summary.cleanup).toEqual({
+      mysql: "not_created",
+      redis: "not_used",
+    });
+    expect(world.mysql.connectAttempts).toEqual([]);
+  });
+});
