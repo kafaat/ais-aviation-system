@@ -50,7 +50,9 @@ describe("refund detail authority boundary", () => {
     expect(source).toContain("if (!isAdmin(actor.role))");
     expect(source).toContain("refund.payment_intent");
     expect(source).toContain("bookings.stripePaymentIntentId");
-    expect(source).toContain("bookings.userId");
+    // The booking owner column is inside purchaserBookingCondition (below);
+    // the receipt owner is bound directly.
+    expect(source).toContain("eq(paymentReceipts.userId, actor.id)");
     expect(source).toContain("actor.id");
     expect(source).toContain(
       "purchaserBookingCondition(actor.id, actor.tenantId)"

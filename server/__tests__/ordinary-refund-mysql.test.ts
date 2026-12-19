@@ -257,6 +257,80 @@ nativeDescribe.sequential(
       expect(provider.create).toHaveBeenCalledTimes(1);
     }, 60000);
 
+    // Owner decision: a personal account (no airline) cancels and refunds its
+    // own booking on any airline; a purchaser moved to another airline does not.
+    it("lets a personal-account owner self-refund an airline booking to its original intent", async () => {
+      await fixture.db.insert(schema.tenants).values({
+        id: 4,
+        slug: "native-refund-other-tenant",
+        name: "Native refund other tenant",
+        status: "active",
+      });
+      const readOwner = async () =>
+        (
+          await fixture.db
+            .select()
+            .from(schema.users)
+            .where(eq(schema.users.id, 9))
+        )[0];
+      const quote = await getCancellationQuote(71);
+      expect(quote.refundAmount).toBeGreaterThan(0);
+      const command = { bookingId: 71, userId: 9, quoteHash: quote.quoteHash };
+
+      await fixture.db
+        .update(schema.users)
+        .set({ tenantId: 4 })
+        .where(eq(schema.users.id, 9));
+      const before = await fixture.financialSnapshot();
+      await expect(
+        createRefund(command, await readOwner())
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      expect(await fixture.financialSnapshot()).toEqual(before);
+      expect(provider.create).not.toHaveBeenCalled();
+
+      await fixture.db
+        .update(schema.users)
+        .set({ tenantId: null })
+        .where(eq(schema.users.id, 9));
+      const owner = await readOwner();
+      expect(owner.tenantId).toBeNull();
+      expect(await createRefund(command, owner)).toMatchObject({
+        amount: quote.refundAmount,
+        status: "pending",
+      });
+      expect(provider.create).toHaveBeenCalledTimes(1);
+      expect(provider.create.mock.calls[0][0]).toMatchObject({
+        payment_intent: "pi_native_cancellation",
+        amount: quote.refundAmount,
+      });
+      await deliver("refund.updated", {
+        ...provider.refund,
+        status: "succeeded",
+      });
+      await deliver("charge.refunded", {
+        id: "ch_native_cancellation",
+        payment_intent: "pi_native_cancellation",
+        amount: 20000,
+        amount_refunded: quote.refundAmount,
+        currency: "sar",
+      });
+      const state = await fixture.financialSnapshot();
+      expect(state.bookings).toMatchObject([
+        { id: 71, tenantId: 3, status: "cancelled", seatsReserved: false },
+      ]);
+      expect(state.receipts).toMatchObject([
+        {
+          paymentIntentId: "pi_native_cancellation",
+          refundedAmount: quote.refundAmount,
+        },
+      ]);
+      expect(
+        await fixture.db.select().from(schema.ordinaryBookingRefunds)
+      ).toMatchObject([
+        { bookingId: 71, actorId: 9, amount: quote.refundAmount },
+      ]);
+    }, 60000);
+
     it("retains failed refunds as terminal evidence without releasing carriage", async () => {
       await pending();
       await deliver("refund.failed", { ...provider.refund, status: "failed" });

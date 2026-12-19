@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bookings } from "../../drizzle/schema";
 import type { TrpcContext } from "../_core/context";
+import { authorityRelationalFixture } from "../__tests__/helpers/authority-relational-fixture";
 import { refundsRouter } from "./refunds";
 
 const mocks = vi.hoisted(() => ({
@@ -87,7 +89,14 @@ beforeEach(() => {
   });
 });
 
+// The ownership predicate runs on the relational fixture, so the stored
+// owner and tenant columns decide (purchaserBookingCondition).
 describe("refund preview ownership and nullable tenant scope", () => {
+  let fixture: ReturnType<typeof authorityRelationalFixture> | undefined;
+  afterEach(() => {
+    fixture?.close();
+    fixture = undefined;
+  });
   function previewContext(
     role: Parameters<typeof context>[0],
     tenantId: number | null,
@@ -96,23 +105,23 @@ describe("refund preview ownership and nullable tenant scope", () => {
     const ctx = context(role);
     ctx.tenantId = tenantId;
     if (ctx.user) ctx.user.tenantId = tenantId;
-    mocks.getDb.mockResolvedValue({
-      select: () => ({
-        from: () => ({
-          where: () => ({
-            limit: async () => (booking ? [booking] : []),
-          }),
-        }),
-      }),
-    });
+    fixture = authorityRelationalFixture([bookings]);
+    if (booking) fixture.insert(bookings, { id: 10, ...booking });
+    mocks.getDb.mockResolvedValue(fixture.db);
     return refundsRouter.createCaller(ctx);
   }
-  it.each([null, 7])(
-    "allows the verified booking owner with the same tenant scope %s",
-    async tenantId => {
-      const caller = previewContext("user", tenantId, {
+  // Owner decision: a personal account (no tenant) previews its own booking
+  // on any airline, as the purchaser scope allows.
+  it.each([
+    { callerTenant: null, bookingTenant: null },
+    { callerTenant: 7, bookingTenant: 7 },
+    { callerTenant: null, bookingTenant: 7 },
+  ])(
+    "allows the verified booking owner $callerTenant on booking tenant $bookingTenant",
+    async ({ callerTenant, bookingTenant }) => {
+      const caller = previewContext("user", callerTenant, {
         userId: 1,
-        tenantId,
+        tenantId: bookingTenant,
       });
       await expect(caller.checkRefundable({ bookingId: 10 })).resolves.toEqual({
         refundable: true,
@@ -129,7 +138,7 @@ describe("refund preview ownership and nullable tenant scope", () => {
       owner: 2,
       bookingTenant: null,
     },
-    { role: "user" as const, callerTenant: null, owner: 1, bookingTenant: 7 },
+    { role: "user" as const, callerTenant: null, owner: 2, bookingTenant: 7 },
     { role: "user" as const, callerTenant: 7, owner: 1, bookingTenant: null },
     { role: "user" as const, callerTenant: 7, owner: 1, bookingTenant: 8 },
     { role: "user" as const, callerTenant: 7, owner: 2, bookingTenant: 7 },

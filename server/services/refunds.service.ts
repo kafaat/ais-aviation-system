@@ -39,9 +39,11 @@ export interface RefundActor {
   tenantId?: number | null;
 }
 
-/** Retail refund previews use the same owner and exact tenant scope as the
- * cancellation command. A verified owner may service their null-tenant retail
- * booking; that exception does not grant staff access to unassigned resources. */
+/** Retail refund previews use the purchaser scope of the cancellation commands
+ * (purchaserBookingCondition): the owner within the request tenant, or a
+ * personal account with no tenant on its own booking with any airline (owner
+ * decision). Staff roles get no access to other owners' bookings here; the
+ * platform-admin override is unchanged. */
 export async function assertRefundBookingOwnership(
   bookingId: number,
   actor: RefundActor & { tenantId: number | null }
@@ -53,16 +55,18 @@ export async function assertRefundBookingOwnership(
       message: "Database not available",
     });
   const [booking] = await database
-    .select({ userId: bookings.userId, tenantId: bookings.tenantId })
+    .select({ id: bookings.id })
     .from(bookings)
-    .where(eq(bookings.id, bookingId))
+    .where(
+      and(
+        eq(bookings.id, bookingId),
+        isAdmin(actor.role)
+          ? undefined
+          : purchaserBookingCondition(actor.id, actor.tenantId)
+      )
+    )
     .limit(1);
   if (!booking)
-    throw new TRPCError({ code: "NOT_FOUND", message: "Booking not found" });
-  if (
-    !isAdmin(actor.role) &&
-    (booking.userId !== actor.id || booking.tenantId !== actor.tenantId)
-  )
     throw new TRPCError({ code: "NOT_FOUND", message: "Booking not found" });
 }
 
@@ -216,10 +220,19 @@ export async function createRefund(
     const database = await getDb();
     if (!database) throw new Error("Database not available");
 
+    // Non-admins act on their own booking within the purchaser scope; an
+    // administrator names the booking owner in input.userId.
     const bookingResult = await database
       .select()
       .from(bookings)
-      .where(eq(bookings.id, input.bookingId))
+      .where(
+        and(
+          eq(bookings.id, input.bookingId),
+          isAdmin(actor.role)
+            ? undefined
+            : purchaserBookingCondition(actor.id, actor.tenantId)
+        )
+      )
       .limit(1);
 
     const booking = bookingResult[0];
@@ -230,12 +243,7 @@ export async function createRefund(
       });
     }
 
-    if (
-      booking.userId !== input.userId ||
-      (!isAdmin(actor.role) &&
-        actor.tenantId !== undefined &&
-        actor.tenantId !== booking.tenantId)
-    ) {
+    if (booking.userId !== input.userId) {
       throw new TRPCError({
         code: "NOT_FOUND",
         message: "Booking not found",

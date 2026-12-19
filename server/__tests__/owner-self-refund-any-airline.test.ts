@@ -1,0 +1,609 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type Stripe from "stripe";
+import type { TrpcContext } from "../_core/context";
+import { transactionMemory } from "./helpers/transaction-memory";
+
+/**
+ * Owner decision: a personal account (no airline) may cancel and refund its
+ * own booking on any airline, the purchaser semantics of
+ * purchaserBookingCondition. The airline's policy and fees still apply and the
+ * money returns to the original payment intent. Everyone else stays refused.
+ * Each call goes through refundsRouter with the actor tenant taken from the
+ * authenticated context, as in production.
+ */
+const boundary = vi.hoisted(() => ({
+  db: null as any,
+  status: "pending" as string,
+  refunds: [] as any[],
+  create: vi.fn(),
+}));
+vi.mock("../db", () => ({ getDb: () => boundary.db }));
+vi.mock("../stripe", () => ({
+  stripe: {
+    refunds: {
+      create: boundary.create,
+      retrieve: async (id: string) =>
+        structuredClone(boundary.refunds.find(r => r.id === id)),
+      list: ({ payment_intent }: { payment_intent: string }) => ({
+        async *[Symbol.asyncIterator]() {
+          for (const refund of boundary.refunds)
+            if (refund.payment_intent === payment_intent)
+              yield structuredClone(refund);
+        },
+      }),
+    },
+  },
+}));
+vi.mock("../_core/middleware/procedure-rate-limit", () => ({
+  enforceProcedureRateLimit: vi.fn(),
+}));
+vi.mock("../services/email.service", () => ({
+  sendRefundConfirmation: vi.fn(),
+}));
+vi.mock("../services/metrics.service", () => ({ trackRefundIssued: vi.fn() }));
+vi.mock("../services/notification.service", () => ({
+  notifyRefundProcessed: vi.fn(),
+  createNotification: vi.fn(),
+}));
+
+import { refundsRouter } from "../routers/refunds";
+import { processStripeEvent } from "../webhooks/stripe";
+
+type Actor = { id: number; role: string; tenantId: number | null };
+let fixture: ReturnType<typeof transactionMemory>;
+
+const AIRLINE = 7;
+const personalOwner: Actor = { id: 9, role: "user", tenantId: null };
+const anotherPersonal: Actor = { id: 12, role: "user", tenantId: null };
+const otherAirlineUser: Actor = { id: 10, role: "user", tenantId: 8 };
+const movedOwner: Actor = { id: 9, role: "user", tenantId: 8 };
+const finance: Actor = { id: 20, role: "finance", tenantId: AIRLINE };
+const airlineAdmin: Actor = {
+  id: 21,
+  role: "airline_admin",
+  tenantId: AIRLINE,
+};
+const ANY_HASH = "a".repeat(64);
+
+type Caller = ReturnType<typeof callerFor>;
+function callerFor(actor: Actor) {
+  return refundsRouter.createCaller({
+    user: {
+      ...actor,
+      name: `User ${actor.id}`,
+      email: `user${actor.id}@example.invalid`,
+    } as NonNullable<TrpcContext["user"]>,
+    authMethod: "cookie",
+    tenantId: actor.tenantId,
+    req: {
+      headers: { "x-request-id": "owner-self-refund" },
+      ip: "127.0.0.1",
+    } as unknown as TrpcContext["req"],
+    res: {} as TrpcContext["res"],
+  });
+}
+
+const booking = () => fixture.rows("bookings")[0];
+async function event(id: string, type: string, object: object) {
+  await fixture.db.transaction((tx: any) =>
+    processStripeEvent(tx, { id, type, data: { object } } as any)
+  );
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.useFakeTimers();
+  boundary.status = "pending";
+  boundary.refunds = [];
+  boundary.create.mockImplementation(
+    async (
+      request: Stripe.RefundCreateParams,
+      options: { idempotencyKey: string }
+    ) => {
+      let refund = boundary.refunds.find(
+        r => r.idempotencyKey === options.idempotencyKey
+      );
+      if (!refund) {
+        refund = {
+          id: `re_${boundary.refunds.length + 1}`,
+          object: "refund",
+          idempotencyKey: options.idempotencyKey,
+          status: boundary.status,
+          amount: request.amount,
+          currency: "sar",
+          payment_intent: request.payment_intent,
+          charge: `ch_${request.payment_intent}`,
+          metadata: request.metadata,
+          reason: request.reason,
+          created: Math.floor(Date.now() / 1000),
+        };
+        boundary.refunds.push(refund);
+      }
+      return structuredClone(refund);
+    }
+  );
+});
+afterEach(() => vi.useRealTimers());
+
+/** One paid booking on airline 7, collected on its original intent. */
+function seedOrdinary(
+  bookingOverrides: Record<string, unknown> = {},
+  extra: Record<string, any[]> = {}
+) {
+  vi.setSystemTime(new Date("2030-11-04T12:00:00Z"));
+  fixture = transactionMemory({
+    tenants: [{ id: AIRLINE, status: "active" }],
+    bookings: [
+      {
+        id: 7,
+        userId: 9,
+        tenantId: AIRLINE,
+        flightId: 4,
+        bookingReference: "OWNER7",
+        pnr: "OWNER7",
+        status: "confirmed",
+        paymentStatus: "paid",
+        totalAmount: 10000,
+        cabinClass: "economy",
+        numberOfPassengers: 1,
+        seatsReserved: true,
+        stripePaymentIntentId: "pi_original",
+        checkedIn: false,
+        ...bookingOverrides,
+      },
+    ],
+    flights: [
+      {
+        id: 4,
+        tenantId: AIRLINE,
+        airlineId: 2,
+        status: "scheduled",
+        economyAvailable: 4,
+        businessAvailable: 5,
+        departureTime: new Date("2030-11-06T12:00:00Z"),
+        dcsClosedAt: null,
+      },
+    ],
+    payment_receipts: [
+      {
+        paymentIntentId: "pi_original",
+        bookingId: 7,
+        targetId: 7,
+        userId: 9,
+        kind: "booking",
+        amount: 10000,
+        refundedAmount: 0,
+        currency: "SAR",
+        settlementStatus: "applied",
+      },
+    ],
+    payments: [
+      {
+        id: 1,
+        bookingId: 7,
+        stripePaymentIntentId: "pi_original",
+        amount: 10000,
+        status: "completed",
+      },
+    ],
+    ticket_coupons: [
+      {
+        id: 1,
+        bookingId: 7,
+        passengerId: 1,
+        ticketNumber: "TICKET7",
+        flightId: 4,
+        couponNumber: 1,
+        status: "O",
+      },
+    ],
+    passengers: [{ id: 1, bookingId: 7, seatNumber: "12A" }],
+    seat_inventory: [
+      {
+        id: 1,
+        flightId: 4,
+        bookingId: 7,
+        passengerId: 1,
+        status: "occupied",
+        checkInNonce: null,
+        boardingPassIssued: false,
+      },
+    ],
+    ...extra,
+  });
+  boundary.db = fixture.db;
+}
+
+/** The same booking on a nonrefundable fare: the quote is a zero refund. */
+function seedNonrefundable() {
+  seedOrdinary(
+    { fareClassId: 31 },
+    {
+      fare_classes: [
+        { id: 31, airlineId: 2, code: "N", refundable: false, active: true },
+      ],
+      flight_fare_class_inventory: [
+        { id: 1, flightId: 4, fareClassId: 31, availableSeats: 4, capacity: 5 },
+      ],
+      booking_fare_components: [
+        {
+          id: 1,
+          bookingId: 7,
+          tenantId: AIRLINE,
+          flightId: 4,
+          componentType: "base_fare",
+          amount: 10000,
+          currency: "SAR",
+        },
+      ],
+    }
+  );
+}
+
+/** A booking on airline 7 funded by two payers' split payments. */
+function seedSplit() {
+  vi.setSystemTime(new Date("2026-09-11T12:00:00Z"));
+  fixture = transactionMemory({
+    bookings: [
+      {
+        id: 7,
+        userId: 9,
+        tenantId: AIRLINE,
+        flightId: 4,
+        bookingReference: "SPLIT7",
+        pnr: "SPLIT7",
+        totalAmount: 10001,
+        status: "confirmed",
+        paymentStatus: "paid",
+        seatsReserved: true,
+        cabinClass: "economy",
+        numberOfPassengers: 1,
+        checkedIn: false,
+        stripePaymentIntentId: "pi_2",
+      },
+    ],
+    flights: [4, 5].map(id => ({
+      id,
+      tenantId: AIRLINE,
+      airlineId: 2,
+      economyAvailable: 4,
+      status: "scheduled",
+      departureTime: new Date(`2026-09-${id === 4 ? "17" : "16"}T12:00:00Z`),
+    })),
+    booking_segments: [4, 5].map(flightId => ({
+      id: flightId,
+      bookingId: 7,
+      flightId,
+      seatsReserved: true,
+      status: "confirmed",
+    })),
+    payment_splits: [4001, 6000].map((amount, n) => ({
+      id: n + 1,
+      bookingId: 7,
+      amount,
+      status: "paid",
+      payerName: `Payer ${n + 1}`,
+      payerEmail: `p${n}@example.invalid`,
+      stripePaymentIntentId: `pi_${n + 1}`,
+    })),
+    payment_receipts: [4001, 6000].map((amount, n) => ({
+      paymentIntentId: `pi_${n + 1}`,
+      kind: "split_payment",
+      bookingId: 7,
+      userId: 9,
+      targetId: n + 1,
+      amount,
+      currency: "SAR",
+      refundedAmount: 0,
+      settlementStatus: "applied",
+    })),
+    ndc_orders: [{ id: 1, bookingId: 7, status: "confirmed" }],
+    booking_ancillaries: [{ id: 1, bookingId: 7, status: "active" }],
+    seat_inventory: [
+      { id: 1, bookingId: 7, passengerId: 1, status: "occupied" },
+    ],
+    passengers: [{ id: 1, bookingId: 7, seatNumber: "1A" }],
+  });
+  boundary.db = fixture.db;
+}
+
+async function outcome(promise: unknown) {
+  try {
+    await promise;
+    return "ok";
+  } catch (error) {
+    return (error as { code?: string }).code ?? "UNKNOWN";
+  }
+}
+
+describe("a personal account owner on an airline booking", () => {
+  it.each([
+    [
+      "ordinary",
+      seedOrdinary,
+      {
+        checkRefundable: (c: Caller) => c.checkRefundable({ bookingId: 7 }),
+        calculateCancellationFee: (c: Caller) =>
+          c.calculateCancellationFee({ bookingId: 7 }),
+        // A stale quote stops the command after the owner check.
+        create: (c: Caller) =>
+          c.create({ bookingId: 7, quoteHash: "f".repeat(64) }),
+        cancelWithoutRefund: (c: Caller) =>
+          c.cancelWithoutRefund({
+            bookingId: 7,
+            quoteHash: ANY_HASH,
+            confirmNoRefund: true,
+            reason: "requested_by_customer",
+          }),
+        cancellationReceipt: (c: Caller) =>
+          c.cancellationReceipt({ bookingId: 7 }),
+      },
+    ],
+    [
+      "split",
+      seedSplit,
+      {
+        splitCancellation: (c: Caller) => c.splitCancellation({ bookingId: 7 }),
+        cancelSplitBooking: (c: Caller) =>
+          c.cancelSplitBooking({ bookingId: 7, quoteHash: ANY_HASH }),
+        resumeSplitCancellation: (c: Caller) =>
+          c.resumeSplitCancellation({ bookingId: 7, splitId: 1 }),
+      },
+    ],
+  ] as const)(
+    "passes the owner check on every %s owner path",
+    async (_kind, seed, paths) => {
+      seed();
+      const owner = callerFor(personalOwner);
+      const refused: string[] = [];
+      for (const [path, call] of Object.entries(paths))
+        if ((await outcome(call(owner))) === "NOT_FOUND") refused.push(path);
+      expect(refused).toEqual([]);
+      expect(boundary.create).not.toHaveBeenCalled();
+    }
+  );
+
+  it("previews, cancels and refunds to the original intent at the airline's quoted amount", async () => {
+    seedOrdinary();
+    const owner = callerFor(personalOwner);
+    await expect(owner.checkRefundable({ bookingId: 7 })).resolves.toEqual({
+      refundable: true,
+    });
+    const quote = await owner.calculateCancellationFee({ bookingId: 7 });
+    expect(quote).toMatchObject({
+      totalAmount: 10000,
+      cancellationFee: 5000,
+      refundAmount: 5000,
+    });
+
+    const result = await owner.create({
+      bookingId: 7,
+      quoteHash: quote.quoteHash,
+    });
+
+    expect(result).toMatchObject({
+      success: true,
+      amount: quote.refundAmount,
+      status: "pending",
+    });
+    expect(boundary.create).toHaveBeenCalledTimes(1);
+    expect(boundary.create.mock.calls[0][0]).toMatchObject({
+      payment_intent: "pi_original",
+      amount: quote.refundAmount,
+      reason: "requested_by_customer",
+    });
+    const [refund] = boundary.refunds;
+    refund.status = "succeeded";
+    await event("evt_owner_refund", "refund.updated", refund);
+    await event("evt_owner_charge", "charge.refunded", {
+      id: "ch_pi_original",
+      payment_intent: "pi_original",
+      amount: 10000,
+      amount_refunded: quote.refundAmount,
+      currency: "sar",
+    });
+    expect(booking()).toMatchObject({
+      status: "cancelled",
+      paymentStatus: "paid",
+      seatsReserved: false,
+    });
+    expect(fixture.rows("payment_receipts")[0]).toMatchObject({
+      paymentIntentId: "pi_original",
+      refundedAmount: quote.refundAmount,
+    });
+    expect(fixture.rows("ordinary_booking_refunds")[0]).toMatchObject({
+      paymentIntentId: "pi_original",
+      actorId: 9,
+      amount: quote.refundAmount,
+      status: "succeeded",
+    });
+    expect(
+      fixture.rows("ordinary_booking_refunds")[0].completedAt
+    ).toBeInstanceOf(Date);
+    expect(fixture.rows("financial_ledger")).toHaveLength(1);
+    expect(fixture.rows("ticket_coupons")[0].status).toBe("V");
+  });
+
+  it("confirms a zero-refund cancellation and reads its receipt", async () => {
+    seedNonrefundable();
+    const owner = callerFor(personalOwner);
+    const quote = await owner.calculateCancellationFee({ bookingId: 7 });
+    expect(quote).toMatchObject({
+      refundAmount: 0,
+      policyReason: "nonrefundable_fare",
+    });
+    const receipt = await owner.cancelWithoutRefund({
+      bookingId: 7,
+      quoteHash: quote.quoteHash,
+      confirmNoRefund: true,
+      reason: "requested_by_customer",
+    });
+    expect(receipt).toMatchObject({
+      bookingId: 7,
+      status: "cancelled_without_refund",
+      refundAmount: 0,
+    });
+    await expect(owner.cancellationReceipt({ bookingId: 7 })).resolves.toEqual(
+      receipt
+    );
+    expect(booking().status).toBe("cancelled");
+    expect(boundary.create).not.toHaveBeenCalled();
+  });
+
+  it("previews, cancels and resumes split payer refunds to each original intent", async () => {
+    seedSplit();
+    const owner = callerFor(personalOwner);
+    const preview = await owner.splitCancellation({ bookingId: 7 });
+    const quote = preview.quote!;
+    expect(quote).toMatchObject({ totalAmount: 10001, refundAmount: 7501 });
+    await owner.cancelSplitBooking({
+      bookingId: 7,
+      quoteHash: quote.quoteHash,
+    });
+    expect(fixture.rows("booking_refund_plans")[0]).toMatchObject({
+      actorId: 9,
+      refundAmount: 7501,
+    });
+    await owner.resumeSplitCancellation({ bookingId: 7, splitId: 1 });
+    await owner.resumeSplitCancellation({ bookingId: 7, splitId: 2 });
+    expect(
+      boundary.create.mock.calls
+        .map(([request]) => [request.payment_intent, request.amount])
+        .sort()
+    ).toEqual(
+      // Each payer's share goes back to that payer's own original intent.
+      quote.items
+        .map(item => [
+          fixture.rows("payment_splits").find(s => s.id === item.splitId)!
+            .stripePaymentIntentId,
+          item.refundAmount,
+        ])
+        .sort()
+    );
+    expect(booking().status).toBe("cancelled");
+  });
+});
+
+describe("refusals that stay in place", () => {
+  type Probe = [string, (caller: Caller) => unknown];
+  const probes: Probe[] = [
+    ["checkRefundable", c => c.checkRefundable({ bookingId: 7 })],
+    [
+      "calculateCancellationFee",
+      c => c.calculateCancellationFee({ bookingId: 7 }),
+    ],
+    ["create", c => c.create({ bookingId: 7 })],
+    [
+      "cancelWithoutRefund",
+      c =>
+        c.cancelWithoutRefund({
+          bookingId: 7,
+          quoteHash: ANY_HASH,
+          confirmNoRefund: true,
+          reason: "requested_by_customer",
+        }),
+    ],
+    ["cancellationReceipt", c => c.cancellationReceipt({ bookingId: 7 })],
+    ["splitCancellation", c => c.splitCancellation({ bookingId: 7 })],
+    [
+      "cancelSplitBooking",
+      c => c.cancelSplitBooking({ bookingId: 7, quoteHash: ANY_HASH }),
+    ],
+    [
+      "resumeSplitCancellation",
+      c => c.resumeSplitCancellation({ bookingId: 7, splitId: 1 }),
+    ],
+  ];
+
+  it.each([
+    { name: "another account's booking", actor: anotherPersonal },
+    { name: "another airline's user", actor: otherAirlineUser },
+    { name: "a purchaser moved to airline 8", actor: movedOwner },
+    { name: "airline finance staff", actor: finance },
+    { name: "an airline administrator", actor: airlineAdmin },
+  ])(
+    "refuses $name on every owner path without state or provider changes",
+    async ({ actor }) => {
+      seedOrdinary();
+      const before = structuredClone(fixture.rows("bookings"));
+      const caller = callerFor(actor);
+      for (const [path, call] of probes)
+        await expect(call(caller), path).rejects.toMatchObject({
+          code: "NOT_FOUND",
+        });
+      expect(fixture.rows("bookings")).toEqual(before);
+      expect(fixture.rows("ordinary_booking_refunds")).toHaveLength(0);
+      expect(fixture.rows("booking_refund_plans")).toHaveLength(0);
+      expect(boundary.create).not.toHaveBeenCalled();
+    }
+  );
+
+  it("keeps refusing an airline user on a booking with no airline, as today", async () => {
+    seedOrdinary({ tenantId: null });
+    const caller = callerFor({ id: 9, role: "user", tenantId: AIRLINE });
+    for (const [path, call] of probes)
+      await expect(call(caller), path).rejects.toMatchObject({
+        code: "NOT_FOUND",
+      });
+    expect(boundary.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses the personal owner's amount override", async () => {
+    seedOrdinary();
+    await expect(
+      callerFor(personalOwner).create({ bookingId: 7, amount: 10000 })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(boundary.create).not.toHaveBeenCalled();
+    expect(booking().status).toBe("confirmed");
+  });
+
+  it("refuses an unpaid booking to its personal owner", async () => {
+    seedOrdinary({ status: "pending", paymentStatus: "pending" });
+    const owner = callerFor(personalOwner);
+    await expect(owner.checkRefundable({ bookingId: 7 })).resolves.toEqual({
+      refundable: false,
+      reason: "Booking is not paid",
+    });
+    await expect(owner.create({ bookingId: 7 })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: "Cannot refund unpaid booking",
+    });
+    await expect(
+      owner.cancelWithoutRefund({
+        bookingId: 7,
+        quoteHash: ANY_HASH,
+        confirmNoRefund: true,
+        reason: "requested_by_customer",
+      })
+    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expect(boundary.create).not.toHaveBeenCalled();
+    expect(booking().status).toBe("pending");
+  });
+
+  it("keeps the quote binding and departure closure for the personal owner", async () => {
+    seedOrdinary();
+    const owner = callerFor(personalOwner);
+    await expect(
+      owner.create({ bookingId: 7, quoteHash: "f".repeat(64) })
+    ).rejects.toMatchObject({
+      code: "PRECONDITION_FAILED",
+      message: expect.stringContaining("quote changed"),
+    });
+    fixture.rows("flights")[0].dcsClosedAt = new Date();
+    await expect(owner.create({ bookingId: 7 })).rejects.toMatchObject({
+      code: "PRECONDITION_FAILED",
+    });
+    expect(boundary.create).not.toHaveBeenCalled();
+    expect(booking().status).toBe("confirmed");
+    expect(fixture.rows("ordinary_booking_refunds")).toHaveLength(0);
+  });
+
+  it("keeps the platform administrator's preview of any owner's booking", async () => {
+    seedOrdinary();
+    await expect(
+      callerFor({ id: 2, role: "admin", tenantId: null }).checkRefundable({
+        bookingId: 7,
+      })
+    ).resolves.toEqual({ refundable: true });
+  });
+});
