@@ -303,7 +303,10 @@ export const refundsRouter = router({
     .input(z.object({ refundId: z.string().min(1).describe("Refund ID") }))
     .output(responseContracts["getDetails"])
     .query(async ({ input, ctx }) => {
-      return await refundsService.getRefundDetails(input.refundId, ctx.user);
+      return await refundsService.getRefundDetails(input.refundId, {
+        ...ctx.user,
+        tenantId: ctx.tenantId,
+      });
     }),
 
   /**

@@ -1,5 +1,7 @@
 import { TRPCError } from "@trpc/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bookings, paymentReceipts } from "../../drizzle/schema";
+import { authorityRelationalFixture } from "../__tests__/helpers/authority-relational-fixture";
 import {
   createRefund,
   getRefundDetails,
@@ -293,6 +295,117 @@ describe("refund service authorization", () => {
         getRefundDetails("re_other_owner", { id: 99, role })
       ).rejects.toMatchObject({ code: "NOT_FOUND" });
       expectNoFinancialWrites();
+    }
+  );
+});
+
+// The refund detail read applies the purchaser scope of the other purchaser
+// reads (purchaserBookingCondition). Purchaser 9 was moved from airline 3 to
+// airline 4; account 11 is a personal account with no airline. The predicates
+// run on the relational fixture, so the stored tenant columns decide.
+describe("refund detail purchaser scope", () => {
+  let fixture: ReturnType<typeof authorityRelationalFixture>;
+  const moved = { id: 9, role: "user", tenantId: 4 };
+  const personal = { id: 11, role: "user", tenantId: null };
+
+  beforeEach(() => {
+    fixture = authorityRelationalFixture([bookings, paymentReceipts]);
+    mocks.getDb.mockResolvedValue(fixture.db);
+    mocks.retrieveRefund.mockImplementation(async (refundId: string) => ({
+      id: refundId,
+      amount: 5000,
+      status: "succeeded",
+      reason: "requested_by_customer",
+      created: 1,
+      payment_intent: refundId.replace(/^re_/, "pi_"),
+    }));
+    for (const [id, userId, tenantId, intent, receipt] of [
+      [71, 9, 3, "pi_moved_old", true],
+      [72, 9, 4, "pi_moved_new", true],
+      [73, 9, 3, "pi_moved_legacy", false], // Legacy row: no receipt.
+      [74, 11, 3, "pi_personal_a", true],
+      [75, 11, 4, "pi_personal_b", true],
+    ] as const) {
+      fixture.insert(bookings, {
+        id,
+        userId,
+        tenantId,
+        stripePaymentIntentId: intent,
+      });
+      if (receipt)
+        fixture.insert(paymentReceipts, {
+          paymentIntentId: intent,
+          kind: "booking",
+          bookingId: id,
+          userId,
+          targetId: id,
+          amount: 10000,
+          currency: "SAR",
+        });
+    }
+  });
+
+  afterEach(() => fixture.close());
+
+  it.each(["re_moved_old", "re_moved_legacy"])(
+    "conceals %s on the former airline from a purchaser moved to another airline",
+    async refundId => {
+      await expect(getRefundDetails(refundId, moved)).rejects.toMatchObject({
+        code: "NOT_FOUND",
+        message: "Refund not found",
+      });
+      expectNoFinancialWrites();
+    }
+  );
+
+  it("serves the moved purchaser's own refund on their current airline", async () => {
+    await expect(
+      getRefundDetails("re_moved_new", moved)
+    ).resolves.toMatchObject({ id: "re_moved_new", amount: 5000 });
+  });
+
+  it.each(["re_personal_a", "re_personal_b"])(
+    "keeps a personal account's own refund %s readable on any airline",
+    async refundId => {
+      await expect(getRefundDetails(refundId, personal)).resolves.toMatchObject(
+        { id: refundId, status: "succeeded" }
+      );
+    }
+  );
+
+  it.each([
+    { refundId: "re_moved_old", actor: { id: 12, role: "user", tenantId: 3 } },
+    { refundId: "re_moved_new", actor: { id: 12, role: "user", tenantId: 4 } },
+    {
+      refundId: "re_personal_a",
+      actor: { id: 12, role: "user", tenantId: null },
+    },
+    {
+      refundId: "re_moved_old",
+      actor: { id: 12, role: "airline_admin", tenantId: 3 },
+    },
+    { refundId: "re_personal_b", actor: moved },
+  ])(
+    "conceals $refundId from another account $actor.role/$actor.tenantId",
+    async ({ refundId, actor }) => {
+      await expect(getRefundDetails(refundId, actor)).rejects.toMatchObject({
+        code: "NOT_FOUND",
+        message: "Refund not found",
+      });
+    }
+  );
+
+  it.each([
+    { id: 2, role: "admin", tenantId: null },
+    { id: 2, role: "super_admin", tenantId: 4 },
+  ])(
+    "keeps the platform $role cross-owner and cross-airline read",
+    async actor => {
+      await expect(
+        getRefundDetails("re_moved_old", actor)
+      ).resolves.toMatchObject({ id: "re_moved_old", amount: 5000 });
+      expect(mocks.getDb).not.toHaveBeenCalled();
+      expect(fixture.queries).toEqual([]);
     }
   );
 });

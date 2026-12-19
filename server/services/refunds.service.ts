@@ -23,6 +23,7 @@ import {
 } from "./ordinary-refund.service";
 import { stripe } from "../stripe";
 import { isAdmin } from "./rbac.service";
+import { purchaserBookingCondition } from "./access-control.service";
 
 export interface CreateRefundInput {
   bookingId: number;
@@ -594,7 +595,13 @@ async function partitionedRefundResult(booking: {
   };
 }
 
-export async function getRefundDetails(refundId: string, actor: RefundActor) {
+/** Non-admin reads use the purchaser scope of the other purchaser reads: the
+ * booking owner within the request tenant, or any airline for a personal
+ * account with no tenant. Anything else is answered as a missing refund. */
+export async function getRefundDetails(
+  refundId: string,
+  actor: RefundActor & { tenantId: number | null }
+) {
   try {
     const refund = await stripe.refunds.retrieve(refundId);
 
@@ -629,7 +636,7 @@ export async function getRefundDetails(refundId: string, actor: RefundActor) {
             receipt?.bookingId
               ? eq(bookings.id, receipt.bookingId)
               : eq(bookings.stripePaymentIntentId, paymentIntentId),
-            eq(bookings.userId, actor.id)
+            purchaserBookingCondition(actor.id, actor.tenantId)
           )
         )
         .limit(1);
