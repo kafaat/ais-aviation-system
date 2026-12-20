@@ -28,6 +28,21 @@
  *    it, because none is in its environment.
  *
  * Connection strings are never printed; hosts, ports and database names are.
+ *
+ * The verdict fails closed. Exit 0 needs all of these: the suite exited 0 and
+ * left a complete report (completed, passed > 0, skipped 0), the
+ * registered-user login journey ran and passed (so `ACCEPTANCE_WEB_BASE_URL`
+ * is required), the disposable database was dropped, the Redis index was
+ * flushed, and MySQL stayed available. Anything else exits non-zero, and every
+ * outcome, including a refused configuration or an unavailable MySQL, ends with
+ * one `RAILWAY_ACCEPTANCE_SUMMARY` line per stream that records the login
+ * gate, both cleanups and a named `cause`. Server and driver text is redacted
+ * (configured credentials, URL credentials, Authorization, bearer tokens,
+ * cookies, session ids and JWTs) before it is logged or summarised. The only
+ * wait is a bounded, logged one for MySQL to accept connections before the
+ * first query (and before the cleanup DROP when the admin connection was
+ * lost); every connect and probe timeout inside it ends by the same 60 s
+ * deadline, and it never turns a failure into a pass.
  */
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -61,6 +76,158 @@ const SYSTEM_SCHEMAS = [
   "sys",
 ];
 const DATABASE_NAME = /^[a-z0-9_]{1,40}_test$/;
+
+/** MySQL may still be restarting when this one-shot starts (an account-wide
+ * redeploy rolls every service at once). The runner waits at most this long,
+ * logging each attempt, for the server to accept a connection and answer
+ * `SELECT 1`. The same bounded wait precedes the cleanup DROP when the admin
+ * connection was lost during the run. */
+const MYSQL_READY_BUDGET_MS = 60_000;
+const MYSQL_READY_INTERVAL_MS = 3_000;
+const MYSQL_PROBE_TIMEOUT_MS = 15_000;
+/** Timers fire late and the last failed step still has to be handled, so the
+ * probes stop this much before the budget; the wait as a whole, measured on a
+ * real clock, then stays inside {@link MYSQL_READY_BUDGET_MS}. */
+const MYSQL_READY_MARGIN_MS = 1_000;
+
+/** Driver and socket codes meaning the server is not there (stopping,
+ * restarting or unreachable), as opposed to a statement it refused. */
+const MYSQL_UNAVAILABLE = new Set([
+  "ER_SERVER_SHUTDOWN",
+  "ER_SERVER_OFFLINE_MODE",
+  "PROTOCOL_CONNECTION_LOST",
+  "PROTOCOL_SEQUENCE_TIMEOUT",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EPIPE",
+  "ETIMEDOUT",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+]);
+
+/** Every way the run can fail, in the order the summary names its `cause`:
+ * the most fundamental first, so a MySQL restart is not reported as a
+ * migration defect. */
+const FAILURE_CAUSES = [
+  "configuration_invalid",
+  "mysql_unavailable",
+  "redis_unavailable",
+  "mysql_error",
+  "redis_error",
+  "migration_failed",
+  "schema_verification_failed",
+  "acceptance_failed",
+  "acceptance_report_missing",
+  "acceptance_report_invalid",
+  "login_failed",
+  "login_skipped",
+  "mysql_cleanup_failed",
+  "redis_cleanup_not_ready",
+  "redis_cleanup_failed",
+  "runner_error",
+] as const;
+type FailureCause = (typeof FAILURE_CAUSES)[number];
+
+interface GateRecord {
+  status: "passed" | "failed" | "skipped";
+  reason: string | null;
+}
+type MysqlCleanup = "dropped" | "failed" | "not_created";
+type RedisCleanup = "flushed" | "failed" | "not_ready" | "not_used";
+
+/** A failure as the summary carries it: where, the driver code, and bounded,
+ * redacted text. Never an error object, which could carry a connection
+ * string in one of its properties. */
+interface ErrorRecord {
+  stage: string;
+  code: string | null;
+  message: string;
+}
+
+interface MysqlReadiness {
+  ready: boolean;
+  attempts: number;
+  waitedMs: number;
+  lastCode: string | null;
+}
+
+/** Credentials parsed from the connection URLs, removed from any text this
+ * runner prints. */
+const SECRETS: string[] = [];
+
+function rememberSecret(url: URL): void {
+  if (!url.password) return;
+  SECRETS.push(url.password);
+  try {
+    SECRETS.push(decodeURIComponent(url.password));
+  } catch {
+    // A malformed escape stays as written; the raw form is already listed.
+  }
+}
+
+/** Pattern layers applied after the known secrets, each for a kind of value
+ * that can arrive in driver or server text (a login journey error, a health
+ * probe, a driver message) without being one of this runner's own secrets.
+ * Values stop at quotes, backslashes and separators, so a redaction never
+ * swallows the structure around it. */
+const REDACTIONS: ReadonlyArray<readonly [RegExp, string]> = [
+  // Credentials in any URL: scheme://user:password@host.
+  [/([a-z][a-z0-9+.-]*:\/\/)[^\s/@"'\\]+@/gi, "$1[redacted]@"],
+  // Authorization header values, whatever the scheme.
+  [/\b(authorization["']?\s*[:=]\s*["']?)[^\r\n"'\\]+/gi, "$1[redacted]"],
+  // Bearer tokens on their own.
+  [/\b(bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[redacted]"],
+  // Cookie and Set-Cookie header values, to the end of the header.
+  [/\b((?:set-)?cookie["']?\s*[:=]\s*["']?)[^\r\n"'\\]+/gi, "$1[redacted]"],
+  // Session ids and tokens written as name=value or name: value.
+  [
+    /(?<![A-Za-z0-9_.-])((?:connect\.)?sid|session(?:[_-]?(?:id|token))?|(?:access|refresh|id|csrf)[_-]?token|token|jwt)(["']?\s*[=:]\s*["']?)[^\s"'\\,;&]+/gi,
+    "$1$2[redacted]",
+  ],
+  // JWT-shaped values.
+  [/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[redacted]"],
+];
+
+function redact(text: string): string {
+  let clean = text;
+  for (const secret of SECRETS) clean = clean.split(secret).join("[redacted]");
+  for (const [pattern, replacement] of REDACTIONS)
+    clean = clean.replace(pattern, replacement);
+  return clean;
+}
+
+/** Every string value in the summary passes through {@link redact}; keys and
+ * structure are left alone, so the line stays valid JSON. */
+function redactedJson(value: unknown): string {
+  return JSON.stringify(value, (_key, field: unknown) =>
+    typeof field === "string" ? redact(field) : field
+  );
+}
+
+function errorCode(error: unknown): string | null {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" && code ? code : null;
+}
+
+function errorText(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return redact(message).replace(/\s+/g, " ").slice(0, 240);
+}
+
+function isMysqlUnavailable(error: unknown): boolean {
+  const code = errorCode(error);
+  if (code && MYSQL_UNAVAILABLE.has(code)) return true;
+  if ((error as { errno?: unknown } | null)?.errno === 1053) return true;
+  // mysql2's error for a connection that already died; it carries no code.
+  return /connection is in closed state|Can't write in closed state/.test(
+    error instanceof Error ? error.message : ""
+  );
+}
+
+const sleep = (ms: number) =>
+  new Promise<void>(resolve => setTimeout(resolve, ms));
 
 interface Diagnosis {
   mysql: { host: string; port: string; version: string; latencyMs: number };
@@ -123,7 +290,9 @@ function run(
       },
     });
     child.on("error", error => {
-      console.error(`[railway-acceptance] ${label} failed to start`, error);
+      console.error(
+        `[railway-acceptance] ${label} failed to start: ${errorText(error)}`
+      );
       resolve(1);
     });
     child.on("exit", (code, signal) => {
@@ -133,41 +302,106 @@ function run(
   });
 }
 
-async function diagnose(
+async function diagnoseMysql(
   admin: Connection,
-  adminUrl: URL,
-  redis: Redis,
-  redisUrl: URL,
-  databaseIndex: number
-): Promise<Diagnosis> {
-  let started = Date.now();
+  adminUrl: URL
+): Promise<Diagnosis["mysql"]> {
+  const started = Date.now();
   const [rows] = await admin.query<RowDataPacket[]>(
     "SELECT VERSION() AS version"
   );
-  const mysqlLatency = Date.now() - started;
-  const mysqlVersion = String(rows[0]?.version ?? "unknown");
-
-  started = Date.now();
-  await redis.ping();
-  const redisLatency = Date.now() - started;
-  const info = await redis.info("server");
-  const redisVersion = /redis_version:([^\r\n]+)/.exec(info)?.[1] ?? "unknown";
-
   return {
-    mysql: {
-      host: adminUrl.hostname,
-      port: adminUrl.port || "3306",
-      version: mysqlVersion,
-      latencyMs: mysqlLatency,
-    },
-    redis: {
-      host: redisUrl.hostname,
-      port: redisUrl.port || "6379",
-      version: redisVersion,
-      latencyMs: redisLatency,
-      databaseIndex,
-    },
+    host: adminUrl.hostname,
+    port: adminUrl.port || "3306",
+    version: String(rows[0]?.version ?? "unknown"),
+    latencyMs: Date.now() - started,
   };
+}
+
+async function diagnoseRedis(
+  redis: Redis,
+  redisUrl: URL,
+  databaseIndex: number
+): Promise<Diagnosis["redis"]> {
+  const started = Date.now();
+  await redis.ping();
+  const latencyMs = Date.now() - started;
+  const info = await redis.info("server");
+  return {
+    host: redisUrl.hostname,
+    port: redisUrl.port || "6379",
+    version: /redis_version:([^\r\n]+)/.exec(info)?.[1] ?? "unknown",
+    latencyMs,
+    databaseIndex,
+  };
+}
+
+type MysqlConnectResult =
+  | { connection: Connection; readiness: MysqlReadiness; error: null }
+  | { connection: null; readiness: MysqlReadiness; error: unknown };
+
+/** Time left before `deadline` for one connect or probe, never more than the
+ * per-step timeout: no step inside the wait can outlive the wait. */
+function boundedTimeout(deadline: number): number {
+  return Math.max(1, Math.min(MYSQL_PROBE_TIMEOUT_MS, deadline - Date.now()));
+}
+
+/** Opens a MySQL connection that has answered `SELECT 1`, retrying only
+ * unavailability (shutdown in progress, refused, reset, DNS not yet back,
+ * a server that accepts connections but does not answer). The whole wait,
+ * including every connect and probe timeout inside it, ends by
+ * {@link MYSQL_READY_BUDGET_MS}. Any other error, or the budget running out,
+ * is returned for the caller to record; nothing here decides a verdict.
+ * `watch` is attached before the first query so a connection-level error can
+ * never go unhandled. */
+async function connectMysql(
+  url: URL,
+  purpose: string,
+  watch: (connection: Connection) => void
+): Promise<MysqlConnectResult> {
+  const started = Date.now();
+  const deadline = started + MYSQL_READY_BUDGET_MS - MYSQL_READY_MARGIN_MS;
+  const readiness: MysqlReadiness = {
+    ready: false,
+    attempts: 0,
+    waitedMs: 0,
+    lastCode: null,
+  };
+  for (;;) {
+    readiness.attempts += 1;
+    let connection: Connection | null = null;
+    try {
+      connection = await createConnection({
+        uri: url.toString(),
+        connectTimeout: boundedTimeout(deadline),
+      });
+      watch(connection);
+      await connection.query({
+        sql: "SELECT 1",
+        timeout: boundedTimeout(deadline),
+      });
+      readiness.ready = true;
+      readiness.waitedMs = Date.now() - started;
+      if (readiness.attempts > 1)
+        console.info(
+          `[railway-acceptance] mysql ready for ${purpose} after ${readiness.attempts} attempt(s) in ${readiness.waitedMs}ms`
+        );
+      return { connection, readiness, error: null };
+    } catch (error) {
+      connection?.destroy();
+      readiness.lastCode = errorCode(error);
+      readiness.waitedMs = Date.now() - started;
+      if (
+        !isMysqlUnavailable(error) ||
+        Date.now() + MYSQL_READY_INTERVAL_MS >= deadline
+      )
+        return { connection: null, readiness, error };
+      console.warn(
+        `[railway-acceptance] mysql not ready for ${purpose} (${readiness.lastCode ?? "unavailable"}), attempt ${readiness.attempts}; retrying in ${MYSQL_READY_INTERVAL_MS}ms (waited ${readiness.waitedMs}ms of ${MYSQL_READY_BUDGET_MS}ms)`
+      );
+      await sleep(MYSQL_READY_INTERVAL_MS);
+    }
+  }
 }
 
 /** Probes the web service's public health endpoints over the private network.
@@ -210,7 +444,7 @@ async function probeWeb(baseUrl: URL): Promise<WebProbe[]> {
         status: null,
         latencyMs: Date.now() - started,
         body: null,
-        error: error instanceof Error ? error.message : String(error),
+        error: errorText(error),
       });
     }
     const last = probes[probes.length - 1];
@@ -283,14 +517,38 @@ async function probeLogin(
   schemaFromUrl: string
 ): Promise<LoginJourneyReport> {
   const schema = await applicationSchema(admin, schemaFromUrl);
-  const report = await runLoginJourney(
+  const journey = await runLoginJourney(
     baseUrl,
     syntheticAccountCleanup(admin, schema)
   );
+  // The error is server text and can carry a cookie, token or session id.
+  const report: LoginJourneyReport = {
+    ...journey,
+    error: journey.error === null ? null : redact(journey.error),
+  };
   console.info(
     `[railway-acceptance] login journey ${report.passed ? "PASS" : "FAIL"}: register ${report.registerStatus ?? "-"}, login ${report.loginStatus ?? "-"}, session ${report.sessionAccepted ? "accepted" : "not accepted"}, logout ${report.logoutStatus ?? "-"}, cleanup ${report.cleanup}${report.error ? `: ${report.error}` : ""}`
   );
   return report;
+}
+
+/** The suite's own report, or null when it is not a JSON object. */
+function parseReport(text: string): AcceptanceReport | null {
+  const value: unknown = JSON.parse(text);
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as AcceptanceReport)
+    : null;
+}
+
+/** A report that can back a pass: the suite completed, counted at least one
+ * passing check, and skipped none (every check in it is required). */
+function reportComplete(report: AcceptanceReport): boolean {
+  return (
+    report.completed === true &&
+    Number.isInteger(report.passed) &&
+    report.passed > 0 &&
+    report.skipped === 0
+  );
 }
 
 /** One-shot containers can exit before the platform's log shipper has read
@@ -305,14 +563,22 @@ function announce(line: string): void {
   console.error(line);
 }
 
-async function main(): Promise<number> {
-  announce(
-    `[railway-acceptance] starting on node ${process.version}, source ${process.env.RAILWAY_GIT_COMMIT_SHA ?? "local"}`
-  );
+interface RunnerConfig {
+  adminUrl: URL;
+  databaseName: string;
+  applicationDatabase: string;
+  redisUrl: URL;
+  databaseIndex: number;
+  targetUrl: URL;
+  webBase: URL | null;
+}
+
+function readConfig(): RunnerConfig {
   if (process.env.NODE_ENV === "production")
     throw new Error("The acceptance runner refuses to run as production");
 
   const adminUrl = new URL(required("ACCEPTANCE_MYSQL_ADMIN_URL"));
+  rememberSecret(adminUrl);
   if (adminUrl.protocol !== "mysql:")
     throw new Error("ACCEPTANCE_MYSQL_ADMIN_URL must be a mysql:// URL");
   const databaseName =
@@ -328,6 +594,7 @@ async function main(): Promise<number> {
     );
 
   const redisBase = new URL(required("ACCEPTANCE_REDIS_URL"));
+  rememberSecret(redisBase);
   if (!/^rediss?:$/.test(redisBase.protocol))
     throw new Error("ACCEPTANCE_REDIS_URL must be a redis:// URL");
   const databaseIndex = Number(process.env.ACCEPTANCE_REDIS_DB ?? "9");
@@ -345,54 +612,146 @@ async function main(): Promise<number> {
   const targetUrl = new URL(adminUrl);
   targetUrl.pathname = `/${databaseName}`;
 
-  console.info(
-    `[railway-acceptance] mysql ${describe(adminUrl)} database=${databaseName}; redis ${describe(redisUrl)} db=${databaseIndex}`
+  // Optional to *parse*, not to pass: without it the login gate is recorded
+  // as skipped and the run is not accepted (see the verdict in main).
+  const webValue = process.env.ACCEPTANCE_WEB_BASE_URL?.trim();
+  const webBase = webValue ? new URL(webValue) : null;
+
+  return {
+    adminUrl,
+    databaseName,
+    applicationDatabase,
+    redisUrl,
+    databaseIndex,
+    targetUrl,
+    webBase,
+  };
+}
+
+async function main(): Promise<number> {
+  announce(
+    `[railway-acceptance] starting on node ${process.version}, source ${process.env.RAILWAY_GIT_COMMIT_SHA ?? "local"}`
   );
 
-  const admin = await createConnection({
-    uri: adminUrl.toString(),
-    connectTimeout: 15_000,
-  });
-  const redis = new Redis(redisUrl.toString(), {
-    lazyConnect: true,
-    maxRetriesPerRequest: 2,
-    connectTimeout: 15_000,
-  });
-
+  let config: RunnerConfig | null = null;
+  let stage = "configuration";
+  let admin: Connection | null = null;
+  let adminLost = false;
+  let redis: Redis | null = null;
+  let redisErrorSeen = false;
+  let databaseCreated = false;
+  let suiteExit: number | null = null;
   let exitCode = 1;
   let report: AcceptanceReport | null = null;
   let diagnosis: Diagnosis | null = null;
+  let mysqlReadiness: MysqlReadiness | null = null;
   let web: WebProbe[] | null = null;
   let webWait: WebWaitReport | null = null;
   let login: LoginJourneyReport | null = null;
+  let loginGate: GateRecord = {
+    status: "skipped",
+    reason: "the run stopped before the login journey",
+  };
+  const failures = new Set<FailureCause>();
+  const errors: ErrorRecord[] = [];
   const timings: Record<string, number> = {};
   const mark = (label: string, since: number) => {
     timings[label] = Date.now() - since;
   };
+  const recordError = (where: string, error: unknown) => {
+    const entry = {
+      stage: where,
+      code: errorCode(error),
+      message: errorText(error),
+    };
+    if (errors.length < 20) errors.push(entry);
+    console.error(
+      `[railway-acceptance] ${where}: ${entry.code ? `${entry.code} ` : ""}${entry.message}`
+    );
+  };
+  const mysqlUnavailable = (where: string, error: unknown) => {
+    adminLost = true;
+    failures.add("mysql_unavailable");
+    recordError(where, error);
+  };
+  // Registered before the first query on every admin connection: mysql2
+  // raises a dead connection (server shutdown, connection lost) as an 'error'
+  // event, which must be a recorded failure, never an uncaught exception.
+  const watchAdmin = (connection: Connection) => {
+    connection.on("error", (error: unknown) => {
+      if (connection === admin && !adminLost)
+        mysqlUnavailable("mysql.connection", error);
+    });
+  };
 
-  try {
+  const stages = async (): Promise<void> => {
+    config = readConfig();
+    const {
+      adminUrl,
+      databaseName,
+      applicationDatabase,
+      redisUrl,
+      databaseIndex,
+      targetUrl,
+      webBase,
+    } = config;
+    console.info(
+      `[railway-acceptance] mysql ${describe(adminUrl)} database=${databaseName}; redis ${describe(redisUrl)} db=${databaseIndex}`
+    );
+    if (!webBase) {
+      loginGate = {
+        status: "skipped",
+        reason: "ACCEPTANCE_WEB_BASE_URL is not set",
+      };
+      console.error(
+        "[railway-acceptance] ACCEPTANCE_WEB_BASE_URL is not set: the registered-user login journey is a required gate, so this run will not be accepted"
+      );
+    }
+
+    stage = "mysql.connect";
+    const connected = await connectMysql(adminUrl, "acceptance", watchAdmin);
+    mysqlReadiness = connected.readiness;
+    if (!connected.connection) throw connected.error;
+    admin = connected.connection;
+
+    stage = "redis.connect";
+    redis = new Redis(redisUrl.toString(), {
+      lazyConnect: true,
+      maxRetriesPerRequest: 2,
+      connectTimeout: 15_000,
+    });
+    redis.on("error", (error: unknown) => {
+      if (redisErrorSeen) return;
+      redisErrorSeen = true;
+      recordError("redis.connection", error);
+    });
     await redis.connect();
-    diagnosis = await diagnose(admin, adminUrl, redis, redisUrl, databaseIndex);
+
+    stage = "mysql.diagnose";
+    const mysqlFacts = await diagnoseMysql(admin, adminUrl);
+    stage = "redis.diagnose";
+    const redisFacts = await diagnoseRedis(redis, redisUrl, databaseIndex);
+    diagnosis = { mysql: mysqlFacts, redis: redisFacts };
     console.info(
       `[railway-acceptance] mysql ${diagnosis.mysql.version} (${diagnosis.mysql.latencyMs}ms), redis ${diagnosis.redis.version} (${diagnosis.redis.latencyMs}ms)`
     );
 
-    const webBase = process.env.ACCEPTANCE_WEB_BASE_URL?.trim();
     if (webBase) {
+      stage = "web";
       // This one-shot and the web replica roll out from the same commit at
       // the same time. Give the replica a bounded window to answer liveness
       // before its probes and the login journey are judged; an unreachable
       // web is still reported as such and still fails the run below.
       const waitStarted = Date.now();
-      webWait = await waitForWeb(new URL(webBase));
+      webWait = await waitForWeb(webBase);
       mark("webWaitMs", waitStarted);
       console.info(
-        `[railway-acceptance] web ${webWait.reachable ? "reachable" : "unreachable"} after ${webWait.attempts} attempt(s) in ${webWait.waitedMs}ms${webWait.lastError ? `: ${webWait.lastError}` : ""}`
+        `[railway-acceptance] web ${webWait.reachable ? "reachable" : "unreachable"} after ${webWait.attempts} attempt(s) in ${webWait.waitedMs}ms${webWait.lastError ? `: ${redact(webWait.lastError)}` : ""}`
       );
-      web = await probeWeb(new URL(webBase));
+      web = await probeWeb(webBase);
       const since = Date.now();
       try {
-        login = await probeLogin(new URL(webBase), admin, applicationDatabase);
+        login = await probeLogin(webBase, admin, applicationDatabase);
       } catch (error) {
         login = {
           passed: false,
@@ -403,22 +762,31 @@ async function main(): Promise<number> {
           logoutStatus: null,
           cleanup: "not attempted",
           latencyMs: Date.now() - since,
-          error: error instanceof Error ? error.message : String(error),
+          error: errorText(error),
         };
         console.error(
           `[railway-acceptance] login journey could not run: ${login.error}`
         );
       }
       mark("loginJourneyMs", since);
-    } else
-      console.info(
-        "[railway-acceptance] web probe and login journey skipped: no base URL"
-      );
+      // The deployed web must complete a registered-user login against the
+      // deployed auth service; a refused handshake is a staging failure.
+      loginGate = login.passed
+        ? { status: "passed", reason: null }
+        : {
+            status: "failed",
+            reason: redact(login.error ?? "the login journey did not pass"),
+          };
+    }
 
     // Only this index is ever flushed, and index 0 was refused above.
+    stage = "redis.flush";
     await redis.flushdb();
 
+    // From here on the disposable database may exist, so cleanup owes a DROP.
     // The identifier passed the strict regex, so interpolation is safe.
+    stage = "mysql.create";
+    databaseCreated = true;
     await admin.query(`DROP DATABASE IF EXISTS \`${databaseName}\``);
     await admin.query(
       `CREATE DATABASE \`${databaseName}\` CHARACTER SET ${ACCEPTANCE_DATABASE_CHARSET} COLLATE ${ACCEPTANCE_DATABASE_COLLATION}`
@@ -428,6 +796,7 @@ async function main(): Promise<number> {
     // platform's log shipper drops thousands of lines, and the assertion that
     // failed is the first casualty. Warnings and errors are what a report needs.
     const migrateEnv = migrationChildEnv(targetUrl.toString());
+    stage = "migrate";
     let since = Date.now();
     const migrated = await run(
       "apply migration journal",
@@ -439,8 +808,10 @@ async function main(): Promise<number> {
       console.error(
         "[railway-acceptance] migration failed; acceptance skipped"
       );
-      return 1;
+      failures.add("migration_failed");
+      return;
     }
+    stage = "verify";
     since = Date.now();
     const verified = await run(
       "verify journal matches declared schema",
@@ -452,16 +823,18 @@ async function main(): Promise<number> {
       console.error(
         "[railway-acceptance] schema verification failed; acceptance skipped"
       );
-      return 1;
+      failures.add("schema_verification_failed");
+      return;
     }
 
+    stage = "acceptance";
     const reportPath = join(
       await mkdtemp(join(tmpdir(), "railway-acceptance-")),
       "acceptance.json"
     );
     since = Date.now();
     // Exactly the variables CI passes, nothing from this process.
-    exitCode = await run(
+    suiteExit = await run(
       "run live acceptance suite",
       [
         "--import",
@@ -480,41 +853,150 @@ async function main(): Promise<number> {
     );
     mark("acceptanceMs", since);
     try {
-      report = JSON.parse(
-        await readFile(reportPath, "utf8")
-      ) as AcceptanceReport;
+      report = parseReport(await readFile(reportPath, "utf8"));
     } catch {
+      report = null;
+    }
+    // The exit code alone is not the verdict: a suite that exits 0 must also
+    // leave a complete report with its counts.
+    if (!report) {
       console.error("[railway-acceptance] acceptance produced no report");
-    }
-    // The deployed web must complete a registered-user login against the
-    // deployed auth service; a refused handshake is a staging failure.
-    if (login && !login.passed) {
+      failures.add("acceptance_report_missing");
+    } else if (!reportComplete(report)) {
       console.error(
-        "[railway-acceptance] login journey failed; the run is not accepted"
+        "[railway-acceptance] acceptance report is incomplete: completed, passed or skipped is missing or not a pass"
       );
-      exitCode = exitCode === 0 ? 1 : exitCode;
+      failures.add("acceptance_report_invalid");
     }
-    return exitCode;
-  } finally {
-    try {
-      await admin.query(`DROP DATABASE IF EXISTS \`${databaseName}\``);
-      console.info(`[railway-acceptance] dropped ${databaseName}`);
-    } catch (error) {
-      console.error(
-        "[railway-acceptance] failed to drop the disposable database",
-        error
-      );
-    }
-    try {
-      if (redis.status === "ready") await redis.flushdb();
-    } catch (error) {
-      console.error(
-        "[railway-acceptance] failed to flush the acceptance Redis index",
-        error
-      );
-    }
-    await Promise.allSettled([admin.end(), redis.quit()]);
+    if (suiteExit !== 0) failures.add("acceptance_failed");
+  };
 
+  /** Drops the disposable database. This is also what tells a MySQL outage
+   * apart from a failing step: every child runs after the database was
+   * created, and a restart under the run leaves the admin connection dead, so
+   * this DROP fails as unavailable and the run is named `mysql_unavailable`.
+   * The run has then already failed; one bounded reconnection keeps the
+   * database from being left behind. */
+  const dropDisposable = async (databaseName: string, adminUrl: URL) => {
+    const sql = `DROP DATABASE IF EXISTS \`${databaseName}\``;
+    if (admin && !adminLost) {
+      try {
+        await admin.query(sql);
+        console.info(`[railway-acceptance] dropped ${databaseName}`);
+        return "dropped" as const;
+      } catch (error) {
+        if (!isMysqlUnavailable(error)) {
+          recordError("cleanup.mysql", error);
+          return "failed" as const;
+        }
+        mysqlUnavailable("cleanup.mysql", error);
+      }
+    }
+    console.error(
+      `[railway-acceptance] admin connection lost; reconnecting once to drop ${databaseName}`
+    );
+    const retry = await connectMysql(adminUrl, "cleanup", connection => {
+      connection.on("error", (error: unknown) =>
+        recordError("cleanup.mysql.connection", error)
+      );
+    });
+    if (!retry.connection) {
+      recordError("cleanup.mysql", retry.error);
+      return "failed" as const;
+    }
+    try {
+      await retry.connection.query(sql);
+      console.info(`[railway-acceptance] dropped ${databaseName}`);
+      return "dropped" as const;
+    } catch (error) {
+      recordError("cleanup.mysql", error);
+      return "failed" as const;
+    } finally {
+      await retry.connection.end().catch(() => retry.connection.destroy());
+    }
+  };
+
+  try {
+    await stages();
+  } catch (error) {
+    // Name the cause by the stage that threw. Socket codes such as
+    // ECONNREFUSED mean "MySQL is unavailable" only in a MySQL stage.
+    const cache = redis as Redis | null;
+    if (stage === "configuration") {
+      failures.add("configuration_invalid");
+      recordError(stage, error);
+    } else if (
+      stage.startsWith("mysql") &&
+      (adminLost || isMysqlUnavailable(error))
+    )
+      mysqlUnavailable(stage, error);
+    else {
+      failures.add(
+        stage.startsWith("mysql")
+          ? "mysql_error"
+          : stage.startsWith("redis")
+            ? cache?.status === "ready"
+              ? "redis_error"
+              : "redis_unavailable"
+            : "runner_error"
+      );
+      recordError(stage, error);
+    }
+  } finally {
+    const settled = config as RunnerConfig | null;
+    let mysqlCleanup: MysqlCleanup = "not_created";
+    if (settled && databaseCreated)
+      mysqlCleanup = await dropDisposable(
+        settled.databaseName,
+        settled.adminUrl
+      );
+
+    let redisCleanup: RedisCleanup = "not_used";
+    const cache = redis as Redis | null;
+    if (cache && cache.status !== "ready") {
+      redisCleanup = "not_ready";
+      console.error(
+        `[railway-acceptance] Redis is ${cache.status}, not ready; the acceptance index was not flushed`
+      );
+    } else if (cache) {
+      try {
+        await cache.flushdb();
+        redisCleanup = "flushed";
+      } catch (error) {
+        recordError("cleanup.redis", error);
+        redisCleanup = "failed";
+      }
+    }
+    const connection = admin as Connection | null;
+    await Promise.allSettled([
+      connection
+        ? adminLost
+          ? Promise.resolve(connection.destroy())
+          : connection.end()
+        : null,
+      cache
+        ? cache.status === "ready"
+          ? cache.quit()
+          : Promise.resolve(cache.disconnect())
+        : null,
+    ]);
+
+    // The verdict. Exit 0 needs the suite to have passed and nothing else to
+    // have gone wrong; a skipped gate or an unfinished cleanup is a failure.
+    const gate = loginGate as GateRecord;
+    if (gate.status === "skipped") failures.add("login_skipped");
+    if (gate.status === "failed") failures.add("login_failed");
+    if (mysqlCleanup === "failed") failures.add("mysql_cleanup_failed");
+    if (redisCleanup === "not_ready") failures.add("redis_cleanup_not_ready");
+    if (redisCleanup === "failed") failures.add("redis_cleanup_failed");
+    const suite = suiteExit as number | null;
+    if (suite === null && failures.size === 0) failures.add("runner_error");
+    const named = FAILURE_CAUSES.filter(cause => failures.has(cause));
+    exitCode = named.length === 0 && suite === 0 ? 0 : suite ? suite : 1;
+    if (exitCode !== 0)
+      console.error(`[railway-acceptance] not accepted: ${named.join(", ")}`);
+
+    const accepted = report as AcceptanceReport | null;
     const summary = {
       runner: "railway-acceptance",
       source: process.env.RAILWAY_GIT_COMMIT_SHA ?? null,
@@ -524,20 +1006,27 @@ async function main(): Promise<number> {
       web,
       login,
       timings,
-      acceptance: report && {
-        completed: report.completed,
-        passed: report.passed,
-        skipped: report.skipped,
-        failedCheck: report.failedCheck,
-        database: report.database,
-        cache: report.cache,
-        providerCalls: report.providerCalls,
+      acceptance: accepted && {
+        completed: accepted.completed,
+        passed: accepted.passed,
+        skipped: accepted.skipped,
+        failedCheck: accepted.failedCheck,
+        database: accepted.database,
+        cache: accepted.cache,
+        providerCalls: accepted.providerCalls,
       },
+      mysqlReadiness,
+      gates: { login: gate },
+      cleanup: { mysql: mysqlCleanup, redis: redisCleanup },
+      cause: named[0] ?? null,
+      failures: named,
+      errors,
       exitCode,
     };
-    announce(`RAILWAY_ACCEPTANCE_SUMMARY ${JSON.stringify(summary)}`);
-    await new Promise(resolve => setTimeout(resolve, LOG_FLUSH_MS));
+    announce(`RAILWAY_ACCEPTANCE_SUMMARY ${redactedJson(summary)}`);
+    await sleep(LOG_FLUSH_MS);
   }
+  return exitCode;
 }
 
 main().then(
@@ -545,11 +1034,20 @@ main().then(
     process.exitCode = code;
   },
   async error => {
-    // A refused configuration is exactly the case that has to be readable.
+    // main() records its own failures and always prints a summary; reaching
+    // this branch is a defect in the runner, and it must still be readable.
+    announce(`[railway-acceptance] aborted: ${errorText(error)}`);
     announce(
-      `[railway-acceptance] aborted: ${error instanceof Error ? error.message : String(error)}`
+      `RAILWAY_ACCEPTANCE_SUMMARY ${JSON.stringify({
+        runner: "railway-acceptance",
+        source: process.env.RAILWAY_GIT_COMMIT_SHA ?? null,
+        environment: process.env.RAILWAY_ENVIRONMENT_NAME ?? null,
+        cause: "runner_error",
+        failures: ["runner_error"],
+        exitCode: 1,
+      })}`
     );
-    await new Promise(resolve => setTimeout(resolve, LOG_FLUSH_MS));
+    await sleep(LOG_FLUSH_MS);
     process.exitCode = 1;
   }
 );
