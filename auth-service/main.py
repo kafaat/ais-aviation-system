@@ -198,6 +198,16 @@ def verify_password(body: VerifyPasswordRequest, db: Session = Depends(get_db)):
     )
 
 
+@app.get("/auth/live")
+async def liveness() -> dict[str, bool]:
+    """Process-only probe: a database outage must not restart healthy pods.
+
+    Run on the event loop so blocked database calls in the sync worker pool
+    cannot exhaust the threads required to answer this probe.
+    """
+    return {"alive": True}
+
+
 @app.get("/auth/health", response_model=HealthResponse)
 def health_check(db: Session = Depends(get_db)):
     """Readiness requires the shared database to accept queries."""
