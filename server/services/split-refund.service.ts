@@ -865,11 +865,17 @@ async function processItem(bookingId: number, splitId: number, actor?: Actor) {
       if (
         current.status === "review_required" &&
         current.errorCode === "unknown_provider_outcome"
-      )
+      ) {
+        // Owner decision (V4): a flag that committed while a non-admin's
+        // resume was in flight stays with the admin, as the check before the
+        // provider call already requires; the admin's resume recovers it from
+        // the same verified provider refund.
+        if (actor && !isAdmin(actor.role)) return;
         await tx
           .update(bookingRefundItems)
           .set({ status: "requesting", errorCode: null })
           .where(eq(bookingRefundItems.id, item.id));
+      }
       await recordVerifiedSplitRefund(
         tx,
         verified,
