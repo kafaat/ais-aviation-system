@@ -23,6 +23,8 @@ interface DriverError extends Error {
 interface FakeMysqlConnection {
   dead: (() => DriverError) | null;
   closed: boolean;
+  stuck: boolean;
+  socketClosed: boolean;
   emit(event: string, ...args: unknown[]): boolean;
   listenerCount(event: string): number;
 }
@@ -56,6 +58,8 @@ const world = vi.hoisted(() => ({
     stallConnect: false,
     stalledEnds: [] as number[],
     unboundedStalls: 0,
+    // end() calls that can never settle (a timed-out query is still active).
+    hangingEnds: 0,
   },
   redis: {
     instances: [] as FakeRedisClient[],
@@ -85,6 +89,19 @@ vi.mock("mysql2/promise", async () => {
   class FakeConnection extends EventEmitter {
     dead: (() => DriverError) | null = null;
     closed = false;
+    // As in mysql2 3.x: a query timeout leaves the query as the active
+    // command and does not mark the connection fatal, so end() never settles;
+    // destroy() only half-closes the socket, which stays open until the
+    // socket itself is destroyed.
+    stuck = false;
+    socketClosed = false;
+    connection = {
+      stream: {
+        destroy: () => {
+          this.socketClosed = true;
+        },
+      },
+    };
     constructor() {
       super();
       // mysql2/promise's createConnection leaves its own once('error') handler
@@ -106,9 +123,9 @@ vi.mock("mysql2/promise", async () => {
         // mysql2's query timeout: "Query inactivity timeout".
         await new Promise(resolve => setTimeout(resolve, timeout));
         world.mysql.stalledEnds.push(Date.now());
+        this.stuck = true;
         throw Object.assign(new Error("Query inactivity timeout"), {
           code: "PROTOCOL_SEQUENCE_TIMEOUT",
-          fatal: true,
         });
       }
       const injected = world.mysql.failQuery?.(sql);
@@ -119,6 +136,10 @@ vi.mock("mysql2/promise", async () => {
       return [{ affectedRows: 0 }, []];
     }
     async end() {
+      if (this.stuck) {
+        world.mysql.hangingEnds += 1;
+        return new Promise<void>(() => undefined);
+      }
       this.closed = true;
     }
     destroy() {
@@ -400,6 +421,7 @@ beforeEach(() => {
   world.mysql.stallQuery = null;
   world.mysql.stallConnect = false;
   world.mysql.stalledEnds = [];
+  world.mysql.hangingEnds = 0;
   world.mysql.unboundedStalls = 0;
   world.redis.instances = [];
   world.redis.connectError = null;
@@ -599,6 +621,77 @@ describe("railway acceptance runner: cleanup verdicts", () => {
     // runRunner already asserts no line carries either password.
     expect(run.exitCode).toBe(1);
     expect(run.summary?.cleanup?.mysql).toBe("failed");
+  });
+});
+
+describe("railway acceptance runner: the cleanup DROP is bounded", () => {
+  const DROP_TIMEOUT_MS = 30_000;
+  // The first DROP precedes CREATE; only the cleanup DROPs (the second and
+  // later) stall here.
+  const stalledStarts: number[] = [];
+  const stallCleanupDrops = (stalls: number) => {
+    let drops = 0;
+    stalledStarts.length = 0;
+    world.mysql.stallQuery = sql => {
+      if (!sql.startsWith("DROP DATABASE")) return false;
+      drops += 1;
+      const stall = drops >= 2 && drops < 2 + stalls;
+      if (stall) stalledStarts.push(Date.now());
+      return stall;
+    };
+  };
+
+  it("fails the cleanup within its limits when the DROP never returns", async () => {
+    stallCleanupDrops(2);
+    let suiteEndedAt = 0;
+    world.onChild = kind => {
+      if (kind === "suite") suiteEndedAt = Date.now();
+    };
+
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(1);
+    const summary = run.summary as Summary;
+    expect(summary.cleanup?.mysql).toBe("failed");
+    expect(summary.failures).toEqual(
+      expect.arrayContaining(["mysql_unavailable", "mysql_cleanup_failed"])
+    );
+    // Both cleanup DROPs carried the limit; nothing waited without one.
+    expect(world.mysql.unboundedStalls).toBe(0);
+    expect(world.mysql.stalledEnds).toHaveLength(2);
+    // Each connection left with a timed-out DROP was closed at the socket,
+    // and none was ended, which would wait forever.
+    expect(world.mysql.hangingEnds).toBe(0);
+    const stuck = world.mysql.connections.filter(c => c.stuck);
+    expect(stuck).toHaveLength(2);
+    for (const connection of stuck) expect(connection.socketClosed).toBe(true);
+    // Each stalled DROP ends exactly at its own limit, and the whole cleanup
+    // (two DROPs and one bounded reconnection) stays within its bound.
+    expect(
+      world.mysql.stalledEnds.map((ended, n) => ended - stalledStarts[n])
+    ).toEqual([DROP_TIMEOUT_MS, DROP_TIMEOUT_MS]);
+    for (const ended of world.mysql.stalledEnds)
+      expect(ended - suiteEndedAt).toBeLessThanOrEqual(
+        2 * DROP_TIMEOUT_MS + READINESS_BUDGET_MS
+      );
+  });
+
+  it("drops the database on the one reconnection when only the first DROP stalls", async () => {
+    stallCleanupDrops(1);
+
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(1);
+    const summary = run.summary as Summary;
+    expect(summary.cleanup?.mysql).toBe("dropped");
+    expect(summary.failures).toContain("mysql_unavailable");
+    expect(summary.failures).not.toContain("mysql_cleanup_failed");
+    expect(world.mysql.unboundedStalls).toBe(0);
+    expect(world.mysql.stalledEnds).toHaveLength(1);
+    expect(drops()).toHaveLength(3);
+    expect(world.mysql.hangingEnds).toBe(0);
+    for (const connection of world.mysql.connections.filter(c => c.stuck))
+      expect(connection.socketClosed).toBe(true);
   });
 });
 
@@ -977,6 +1070,41 @@ describe("railway acceptance runner: redaction, one layer at a time", () => {
       "invalid eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.c2lnbmF0dXJlLTk5",
       "eyJzdWIiOiI0MiJ9",
     ],
+    [
+      "AIS's own bare session cookie",
+      "session rejected app_session_id=appSessionValue-62Qd",
+      "appSessionValue-62Qd",
+    ],
+    [
+      "a prefixed session id header",
+      "upstream refused x-session-id: headerSession-18Wv",
+      "headerSession-18Wv",
+    ],
+    [
+      "a PHP session id",
+      "proxy replied PHPSESSID=phpSessionValue-40Tn",
+      "phpSessionValue-40Tn",
+    ],
+    [
+      "a prefixed CSRF cookie",
+      "token mismatch __Host-csrf=csrfValue-93Kr",
+      "csrfValue-93Kr",
+    ],
+    [
+      "a bare sessid",
+      "legacy proxy echoed sessid=bareSessid-27Hc",
+      "bareSessid-27Hc",
+    ],
+    [
+      "an XSRF token cookie",
+      "rejected XSRF-TOKEN=xsrfValue-51Pz",
+      "xsrfValue-51Pz",
+    ],
+    [
+      "a prefixed bare XSRF cookie",
+      "token mismatch __Host-xsrf=hostXsrf-64Dm",
+      "hostXsrf-64Dm",
+    ],
   ])(
     "removes %s from the login error, the gate and the logs",
     async (_name, serverText, secret) => {
@@ -1004,6 +1132,35 @@ describe("railway acceptance runner: redaction, one layer at a time", () => {
       expect(summary.cause).toBe("login_failed");
     }
   );
+});
+
+describe("railway acceptance runner: redaction leaves ordinary names alone", () => {
+  it("keeps values whose names only resemble a session, CSRF or token name", async () => {
+    const kept = [
+      "x-request-id: keepRequest-1",
+      "consider=keepConsider-2",
+      "outside: keepOutside-3",
+      "valid=keepValid-4",
+      "mysid=keepMysid-5",
+      "rapid=keepRapid-6",
+    ];
+    world.login = {
+      passed: false,
+      registerStatus: 200,
+      loginStatus: 500,
+      sessionIssued: false,
+      sessionAccepted: false,
+      logoutStatus: null,
+      cleanup: "deleted (users=1)",
+      latencyMs: 9,
+      error: `upstream said ${kept.join(" ")}`,
+    };
+
+    const run = await runRunner();
+
+    const summary = run.summary as Summary & { login: { error: string } };
+    for (const text of kept) expect(summary.login.error).toContain(text);
+  });
 });
 
 describe("railway acceptance runner: redaction of the whole summary", () => {
@@ -1036,6 +1193,18 @@ describe("railway acceptance runner: redaction of the whole summary", () => {
 });
 
 describe("railway acceptance runner: the readiness wait is bounded", () => {
+  it("closes each probe connection whose SELECT 1 timed out at the socket", async () => {
+    world.mysql.stallQuery = sql => sql === "SELECT 1";
+
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(1);
+    const stuck = world.mysql.connections.filter(c => c.stuck);
+    expect(stuck.length).toBeGreaterThan(0);
+    for (const connection of stuck) expect(connection.socketClosed).toBe(true);
+    expect(world.mysql.hangingEnds).toBe(0);
+  });
+
   it("stops within 60 s against a server that connects but never answers", async () => {
     world.mysql.stallQuery = sql => sql === "SELECT 1";
 
