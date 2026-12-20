@@ -3,8 +3,10 @@
  * flight (the V4 race from lab receipt ais440-v2). The resume checks for flags
  * before calling the provider; the worker can still flag the share between that
  * check and the settlement. The owner decided (20 Dec 2026) that the share then
- * stays with the admin; the admin's resume settles it from the same verified
- * provider refund, with no new refund.
+ * stays with the admin; the owner's call keeps the verified provider refund on
+ * the share, and the admin's resume retrieves it by its id and settles it, with
+ * no new refund. The flag is raised by the worker itself: its own provider list
+ * is still empty and the request is older than 23 h.
  *
  * Adapted from the lab's probe (unified-local-lab, ais440-v2). Real MySQL, the
  * CI environment of the native suites; Stripe is a local double.
@@ -36,14 +38,17 @@ const lab = vi.hoisted(() => ({
   beforeList: (async () => undefined) as () => Promise<unknown>,
   createDelayMs: 0,
   listed: [] as string[],
+  retrieved: [] as string[],
 }));
 vi.mock("../db", () => ({ getDb: () => lab.db }));
 vi.mock("../stripe", () => ({
   stripe: {
     refunds: {
       create: lab.create,
-      retrieve: async (id: string) =>
-        structuredClone(lab.refunds.find(r => r.id === id)),
+      retrieve: async (id: string) => {
+        lab.retrieved.push(id);
+        return structuredClone(lab.refunds.find(r => r.id === id));
+      },
       list: ({ payment_intent }: { payment_intent: string }) => ({
         async *[Symbol.asyncIterator]() {
           lab.listed.push(payment_intent);
@@ -69,6 +74,7 @@ vi.mock("../services/notification.service", () => ({
 }));
 
 import { refundsRouter } from "../routers/refunds";
+import { processPendingSplitRefunds } from "../services/split-refund.service";
 
 const nativeDescribe =
   process.env.AIS_DISPOSABLE_DATABASE === "true" &&
@@ -124,6 +130,7 @@ nativeDescribe.sequential(
       lab.fail = false;
       lab.createDelayMs = 0;
       lab.listed = [];
+      lab.retrieved = [];
       lab.beforeList = async () => undefined;
       lab.create
         .mockReset()
@@ -249,7 +256,7 @@ nativeDescribe.sequential(
         );
     }
 
-    async function cancelSplitAndFlag(flagSplitIds: number[]) {
+    async function cancelSplit() {
       await seedSplit();
       const owner = callerFor(personal);
       const quote = (await owner.splitCancellation({ bookingId: 71 })).quote!;
@@ -258,16 +265,19 @@ nativeDescribe.sequential(
         quoteHash: quote.quoteHash,
       });
       const items = await db().select().from(schema.bookingRefundItems);
-      for (const item of items.filter(i => flagSplitIds.includes(i.splitId)))
-        await db()
-          .update(schema.bookingRefundItems)
-          .set({
-            status: "review_required",
-            errorCode: "unknown_provider_outcome",
-            requestedAt: new Date(Date.now() - 24 * 3600_000),
-          } as any)
-          .where(eq(schema.bookingRefundItems.id, item.id));
-      return { owner, items };
+      const share = items.find(i => i.splitId === 1)!;
+      // An older request, so the worker's 23 h rule applies to it.
+      await db()
+        .update(schema.bookingRefundItems)
+        .set({ requestedAt: new Date(Date.now() - 24 * 3600_000) } as any)
+        .where(eq(schema.bookingRefundItems.id, share.id));
+      // The other payer's share is not due, so the worker run below handles
+      // only this share.
+      await db()
+        .update(schema.bookingRefundItems)
+        .set({ nextAttemptAt: new Date(Date.now() + 3600_000) })
+        .where(eq(schema.bookingRefundItems.splitId, 2));
+      return { owner, share };
     }
     const matching = (item: any) => ({
       id: `re_lab_flagged_${item.splitId}`,
@@ -286,90 +296,112 @@ nativeDescribe.sequential(
       },
       created: Math.floor(Date.now() / 1000),
     });
+    // While an in-flight call reads the provider list, the worker flags the
+    // share through its own path, then a matching refund becomes visible to
+    // that in-flight list.
+    function flagByWorkerDuringList(share: any) {
+      lab.beforeList = async () => {
+        lab.beforeList = async () => undefined;
+        // The in-flight call pushed the share's next attempt out; it is due.
+        await db()
+          .update(schema.bookingRefundItems)
+          .set({ nextAttemptAt: new Date(Date.now() - 1000) })
+          .where(eq(schema.bookingRefundItems.id, share.id));
+        // The worker's list is empty: the refund is not visible yet.
+        await expect(processPendingSplitRefunds()).resolves.toEqual({
+          scanned: 1,
+        });
+        lab.refunds.push(matching(share));
+      };
+    }
     const itemRows = async () =>
       (await db().select().from(schema.bookingRefundItems)).map(i => ({
         splitId: i.splitId,
         status: i.status,
         errorCode: i.errorCode,
+        refundId: i.refundId,
+        providerStatus: i.providerStatus,
       }));
+    const planStatus = async () =>
+      (await db().select().from(schema.bookingRefundPlans))[0].status;
+    const reviewCodes = async () =>
+      (
+        await db()
+          .select({ payload: schema.outbox.payload })
+          .from(schema.outbox)
+          .where(
+            eq(schema.outbox.eventType, "booking.split_refund_item_review")
+          )
+          .orderBy(schema.outbox.id)
+      ).map(row => (row.payload as { code: string }).code);
 
     it("leaves a share flagged during an owner's in-flight resume to the admin", async () => {
-      const { owner, items } = await cancelSplitAndFlag([]);
-      const share = items.find(i => i.splitId === 1)!;
-      // An older request, so the worker's 23 h rule applies to it.
-      await db()
-        .update(schema.bookingRefundItems)
-        .set({ requestedAt: new Date(Date.now() - 24 * 3600_000) } as any)
-        .where(eq(schema.bookingRefundItems.id, share.id));
-      // While the owner's call reads the provider list, the worker's flag
-      // commits, and a matching refund becomes visible to that list.
-      lab.beforeList = async () => {
-        lab.beforeList = async () => undefined;
-        await db()
-          .update(schema.bookingRefundItems)
-          .set({
-            status: "review_required",
-            errorCode: "unknown_provider_outcome",
-          } as any)
-          .where(eq(schema.bookingRefundItems.id, share.id));
-        lab.refunds.push(matching(share));
-      };
+      const { owner, share } = await cancelSplit();
+      flagByWorkerDuringList(share);
 
       await owner.resumeSplitCancellation({ bookingId: 71, splitId: 1 });
 
+      // The owner's call and the worker's run each read the provider list.
+      expect(lab.listed).toEqual(["pi_lab_split_1", "pi_lab_split_1"]);
       expect(lab.create).not.toHaveBeenCalled();
-      expect((await itemRows()).find(r => r.splitId === 1)).toMatchObject({
+      expect((await itemRows()).find(r => r.splitId === 1)).toEqual({
+        splitId: 1,
         status: "review_required",
         errorCode: "unknown_provider_outcome",
+        refundId: "re_lab_flagged_1",
+        providerStatus: "succeeded",
       });
+      expect(await reviewCodes()).toEqual(["unknown_provider_outcome"]);
+      // The admin queue lists it.
+      expect(await planStatus()).toBe("review_required");
+      expect(
+        (
+          await callerFor(admin).splitCancellationQueue({
+            status: "review_required",
+          })
+        ).items.map(i => i.bookingId)
+      ).toEqual([71]);
       const receipt = async () =>
         (await db().select().from(schema.paymentReceipts)).find(
           r => r.paymentIntentId === "pi_lab_split_1"
         );
       expect((await receipt())?.refundedAmount).toBe(0);
 
-      // The admin's resume settles it from the same verified refund.
+      // The admin's resume retrieves the kept refund by its id and settles it.
       await callerFor(admin).resumeSplitCancellation({
         bookingId: 71,
         splitId: 1,
       });
+      expect(lab.retrieved).toEqual(["re_lab_flagged_1"]);
+      expect(lab.listed).toHaveLength(2);
       expect(lab.create).not.toHaveBeenCalled();
       expect((await itemRows()).find(r => r.splitId === 1)).toMatchObject({
         status: "succeeded",
         errorCode: null,
+        refundId: "re_lab_flagged_1",
       });
       expect((await receipt())?.refundedAmount).toBe(8000);
+      expect(await planStatus()).toBe("processing");
     }, 60000);
 
     it("still lets the admin's own in-flight resume settle a share flagged meanwhile", async () => {
-      const { items } = await cancelSplitAndFlag([]);
-      const share = items.find(i => i.splitId === 1)!;
-      await db()
-        .update(schema.bookingRefundItems)
-        .set({ requestedAt: new Date(Date.now() - 24 * 3600_000) } as any)
-        .where(eq(schema.bookingRefundItems.id, share.id));
-      lab.beforeList = async () => {
-        lab.beforeList = async () => undefined;
-        await db()
-          .update(schema.bookingRefundItems)
-          .set({
-            status: "review_required",
-            errorCode: "unknown_provider_outcome",
-          } as any)
-          .where(eq(schema.bookingRefundItems.id, share.id));
-        lab.refunds.push(matching(share));
-      };
+      const { share } = await cancelSplit();
+      flagByWorkerDuringList(share);
 
       await callerFor(admin).resumeSplitCancellation({
         bookingId: 71,
         splitId: 1,
       });
 
+      expect(lab.listed).toEqual(["pi_lab_split_1", "pi_lab_split_1"]);
+      expect(await reviewCodes()).toEqual(["unknown_provider_outcome"]);
       expect(lab.create).not.toHaveBeenCalled();
       expect((await itemRows()).find(r => r.splitId === 1)).toMatchObject({
         status: "succeeded",
         errorCode: null,
+        refundId: "re_lab_flagged_1",
       });
+      expect(await planStatus()).toBe("processing");
     }, 60000);
   }
 );
