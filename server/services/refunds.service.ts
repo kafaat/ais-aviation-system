@@ -14,6 +14,7 @@ import { and, eq, isNotNull } from "drizzle-orm";
 import { quoteCancellationPolicy } from "./cancellation-policy.service";
 import { assertZeroCancellationAllowed } from "./zero-refund-cancellation.service";
 import {
+  assertOwnerMayResumeCancellation,
   getOrdinaryRefundCancellation,
   getRefundParts,
   processPartitionedRefundCancellation,
@@ -255,8 +256,9 @@ export async function createRefund(
       });
     }
     // Self-service refunds need an operational airline, before any provider
-    // call; this also covers resuming a saved cancellation. The reservation
-    // repeats the check under the booking lock.
+    // call. It is repeated under the booking lock: by the reservation for a
+    // new cancellation, and by assertOwnerMayResumeCancellation before a
+    // saved one (single- or multi-intent) is resumed.
     if (!isAdmin(actor.role))
       await assertTenantOperational(database, booking.tenantId);
 
@@ -299,6 +301,8 @@ export async function createRefund(
       database,
       booking.id
     );
+    if (savedCancellation && !isAdmin(actor.role))
+      await assertOwnerMayResumeCancellation(database, booking.id);
     const savedParts = savedCancellation
       ? await getRefundParts(database, booking.id)
       : [];

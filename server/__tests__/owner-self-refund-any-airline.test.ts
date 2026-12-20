@@ -18,8 +18,26 @@ const boundary = vi.hoisted(() => ({
   create: vi.fn(),
   listed: [] as string[],
   beforeList: (() => undefined) as () => void,
+  // A transport failure before the provider saw the request.
+  fail: false,
+  // Runs after each assertTenantOperational call that passed.
+  afterTenantCheck: (() => undefined) as () => void,
 }));
 vi.mock("../db", () => ({ getDb: () => boundary.db }));
+// Pass-through, with a hook to land a suspension right after a check passed.
+vi.mock("../services/tenant.service", async importOriginal => {
+  const actual =
+    await importOriginal<typeof import("../services/tenant.service")>();
+  return {
+    ...actual,
+    assertTenantOperational: async (
+      ...args: Parameters<typeof actual.assertTenantOperational>
+    ) => {
+      await actual.assertTenantOperational(...args);
+      boundary.afterTenantCheck();
+    },
+  };
+});
 vi.mock("../stripe", () => ({
   stripe: {
     refunds: {
@@ -54,6 +72,7 @@ import { refundsRouter } from "../routers/refunds";
 import { processStripeEvent } from "../webhooks/stripe";
 import { createRefund } from "../services/refunds.service";
 import { processPendingSplitRefunds } from "../services/split-refund.service";
+import { processPendingOrdinaryRefunds } from "../services/ordinary-refund.service";
 
 type Actor = { id: number; role: string; tenantId: number | null };
 let fixture: ReturnType<typeof transactionMemory>;
@@ -103,11 +122,14 @@ beforeEach(() => {
   boundary.refunds = [];
   boundary.listed = [];
   boundary.beforeList = () => undefined;
+  boundary.fail = false;
+  boundary.afterTenantCheck = () => undefined;
   boundary.create.mockImplementation(
     async (
       request: Stripe.RefundCreateParams,
       options: { idempotencyKey: string }
     ) => {
+      if (boundary.fail) throw new Error("socket hang up");
       let refund = boundary.refunds.find(
         r => r.idempotencyKey === options.idempotencyKey
       );
@@ -826,4 +848,155 @@ describe("a suspended airline", () => {
       quote.refundAmount
     );
   });
+});
+
+// Review N1 and the review flag (owner decision "Fix both"): an owner's resume
+// of a saved cancellation re-checks the airline under the booking lock, and
+// waits for an admin while the command is flagged for review, as the worker
+// does. Admin, worker and webhook paths are unchanged.
+describe("resuming a saved cancellation", () => {
+  const SUSPENDED = {
+    code: "FORBIDDEN",
+    message: "Airline tenant is not active",
+  };
+  const AWAITING_REVIEW = {
+    code: "PRECONDITION_FAILED",
+    message: expect.stringContaining("awaiting admin review"),
+  };
+  const MULTI_INTENT = {
+    payment_receipts: [
+      {
+        paymentIntentId: "pi_original",
+        bookingId: 7,
+        targetId: 7,
+        userId: 9,
+        kind: "booking",
+        amount: 10000,
+        refundedAmount: 0,
+        currency: "SAR",
+        settlementStatus: "applied",
+      },
+      {
+        paymentIntentId: "pi_upgrade",
+        bookingId: 7,
+        targetId: 1,
+        userId: 9,
+        kind: "modification",
+        amount: 2000,
+        refundedAmount: 0,
+        currency: "SAR",
+        settlementStatus: "applied",
+        createdAt: new Date("2030-11-01T12:00:00Z"),
+      },
+    ],
+  };
+  const KINDS = [
+    ["single-intent", {}, 0],
+    ["multi-intent", MULTI_INTENT, 2],
+  ] as const;
+  const airlineOwner: Actor = { id: 9, role: "user", tenantId: AIRLINE };
+  const sent = () =>
+    boundary.create.mock.calls.map(([request]) => [
+      request.payment_intent,
+      request.amount,
+    ]);
+
+  /** Accepted while the airline is operational; the first provider attempt
+   * failed in transport, so the saved refund is still open. */
+  async function acceptedThenTransportFailure(
+    extra: Record<string, any[]>,
+    parts: number
+  ) {
+    seedOrdinary({}, extra as Record<string, any[]>);
+    boundary.fail = true;
+    await expect(
+      callerFor(personalOwner).create({ bookingId: 7 })
+    ).rejects.toBeTruthy();
+    boundary.fail = false;
+    expect(boundary.refunds).toHaveLength(0);
+    expect(fixture.rows("ordinary_booking_refund_parts")).toHaveLength(parts);
+    boundary.create.mockClear();
+  }
+  const suspendAfterNextCheck = () => {
+    boundary.afterTenantCheck = () => {
+      boundary.afterTenantCheck = () => undefined;
+      fixture.rows("tenants")[0].status = "suspended";
+    };
+  };
+  function flagForReview() {
+    for (const row of [
+      fixture.rows("ordinary_booking_refunds")[0],
+      ...fixture.rows("ordinary_booking_refund_parts").slice(0, 1),
+    ])
+      Object.assign(row, {
+        status: "review_required",
+        errorCode: "unknown_provider_outcome",
+      });
+  }
+
+  it.each(KINDS)(
+    "refuses the owner's %s resume when the suspension lands right after the preflight",
+    async (_kind, extra, parts) => {
+      await acceptedThenTransportFailure(extra, parts);
+      suspendAfterNextCheck();
+      await expect(
+        callerFor(personalOwner).create({ bookingId: 7 })
+      ).rejects.toMatchObject(SUSPENDED);
+      expect(fixture.rows("tenants")[0].status).toBe("suspended");
+      expect(boundary.create).not.toHaveBeenCalled();
+      expect(fixture.rows("ordinary_booking_refunds")[0].status).toBe(
+        "requesting"
+      );
+    }
+  );
+
+  it("keeps the worker sending parts reserved before the suspension (owner decision)", async () => {
+    await acceptedThenTransportFailure(MULTI_INTENT, 2);
+    fixture.rows("tenants")[0].status = "suspended";
+    vi.advanceTimersByTime(61_000);
+    await processPendingOrdinaryRefunds();
+    expect(sent()).toEqual([
+      ["pi_upgrade", 2000],
+      ["pi_original", 3000],
+    ]);
+  });
+
+  it.each(
+    KINDS.flatMap(([kind, extra, parts]) =>
+      [
+        ["personal", personalOwner],
+        ["airline", airlineOwner],
+      ].map(([who, actor]) => [kind, who, actor, extra, parts] as const)
+    )
+  )(
+    "refuses the %s resume of a review-flagged refund to the %s owner; an admin can push it",
+    async (_kind, _who, actor, extra, parts) => {
+      await acceptedThenTransportFailure(extra, parts);
+      flagForReview();
+      await expect(
+        callerFor(actor as Actor).create({ bookingId: 7 })
+      ).rejects.toMatchObject(AWAITING_REVIEW);
+      expect(boundary.create).not.toHaveBeenCalled();
+      expect(fixture.rows("ordinary_booking_refunds")[0]).toMatchObject({
+        status: "review_required",
+        errorCode: "unknown_provider_outcome",
+      });
+      // The worker leaves it too; only an admin pushes it.
+      vi.advanceTimersByTime(61_000);
+      await processPendingOrdinaryRefunds();
+      expect(boundary.create).not.toHaveBeenCalled();
+      await callerFor({ id: 2, role: "admin", tenantId: null }).adminCreate({
+        bookingId: 7,
+        userId: 9,
+      });
+      expect(sent()).toEqual(
+        parts
+          ? [
+              ["pi_upgrade", 2000],
+              ["pi_original", 3000],
+            ]
+          : [["pi_original", 5000]]
+      );
+    }
+  );
 });

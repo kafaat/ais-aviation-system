@@ -26,8 +26,26 @@ const provider = vi.hoisted(() => ({
   db: null as any,
   refund: null as any,
   create: vi.fn(),
+  // A transport failure before the provider saw the request.
+  fail: false,
+  // Runs after each assertTenantOperational call that passed.
+  afterTenantCheck: (async () => undefined) as () => Promise<unknown>,
 }));
 vi.mock("../db", () => ({ getDb: () => provider.db }));
+// Pass-through, with a hook to land a suspension right after a check passed.
+vi.mock("../services/tenant.service", async importOriginal => {
+  const actual =
+    await importOriginal<typeof import("../services/tenant.service")>();
+  return {
+    ...actual,
+    assertTenantOperational: async (
+      ...args: Parameters<typeof actual.assertTenantOperational>
+    ) => {
+      await actual.assertTenantOperational(...args);
+      await provider.afterTenantCheck();
+    },
+  };
+});
 vi.mock("../stripe", () => ({
   stripe: {
     refunds: {
@@ -82,9 +100,12 @@ nativeDescribe.sequential(
       await fixture.seed();
       provider.db = fixture.db;
       provider.refund = null;
+      provider.fail = false;
+      provider.afterTenantCheck = async () => undefined;
       provider.create
         .mockReset()
         .mockImplementation(async (request: Stripe.RefundCreateParams) => {
+          if (provider.fail) throw new Error("socket hang up");
           provider.refund = {
             id: "re_native_cancellation",
             object: "refund",
@@ -348,6 +369,69 @@ nativeDescribe.sequential(
       ).toMatchObject([
         { bookingId: 71, actorId: 9, amount: quote.refundAmount },
       ]);
+    }, 60000);
+
+    // Review N1: resuming a saved multi-intent cancellation re-checks the
+    // airline under the booking lock before any provider call.
+    it("refuses a personal owner's multi-intent resume when the airline is suspended right after the preflight", async () => {
+      await fixture.db
+        .update(schema.users)
+        .set({ tenantId: null })
+        .where(eq(schema.users.id, 9));
+      const [owner] = await fixture.db
+        .select()
+        .from(schema.users)
+        .where(eq(schema.users.id, 9));
+      await fixture.db.insert(schema.paymentReceipts).values({
+        paymentIntentId: "pi_native_upgrade",
+        bookingId: 71,
+        targetId: 1,
+        userId: 9,
+        kind: "modification",
+        amount: 2000,
+        refundedAmount: 0,
+        currency: "SAR",
+        settlementStatus: "applied",
+      });
+      // Accepted while the airline is active; every first send fails in transport.
+      provider.fail = true;
+      await expect(
+        createRefund({ bookingId: 71, userId: 9 }, owner)
+      ).rejects.toBeTruthy();
+      provider.fail = false;
+      const readParts = () =>
+        fixture.db
+          .select()
+          .from(schema.ordinaryBookingRefundParts)
+          .orderBy(schema.ordinaryBookingRefundParts.sequence);
+      const parts = await readParts();
+      expect(parts.map(p => p.paymentIntentId)).toEqual([
+        "pi_native_upgrade",
+        "pi_native_cancellation",
+      ]);
+      provider.create.mockClear();
+      provider.afterTenantCheck = async () => {
+        provider.afterTenantCheck = async () => undefined;
+        await fixture.db
+          .update(schema.tenants)
+          .set({ status: "suspended" })
+          .where(eq(schema.tenants.id, 3));
+      };
+      const before = await fixture.financialSnapshot();
+      await expect(
+        createRefund({ bookingId: 71, userId: 9 }, owner)
+      ).rejects.toMatchObject({
+        code: "FORBIDDEN",
+        message: "Airline tenant is not active",
+      });
+      expect(provider.create).not.toHaveBeenCalled();
+      expect(await fixture.financialSnapshot()).toEqual(before);
+      expect(await readParts()).toEqual(parts);
+      const [airline] = await fixture.db
+        .select()
+        .from(schema.tenants)
+        .where(eq(schema.tenants.id, 3));
+      expect(airline.status).toBe("suspended");
     }, 60000);
 
     it("retains failed refunds as terminal evidence without releasing carriage", async () => {

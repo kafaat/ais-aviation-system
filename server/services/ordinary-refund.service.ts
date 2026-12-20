@@ -70,6 +70,40 @@ export async function getOrdinaryRefundCancellation(
   return intent;
 }
 
+/** Owner decision: a non-admin resuming a saved cancellation, under the
+ * booking lock and before any provider call. The airline must be operational,
+ * so a suspension that lands after createRefund's preflight still refuses. A
+ * command flagged for review, or whose provider outcome is unknown, waits for
+ * an admin, as the worker leaves it; admin, worker and webhook paths do not
+ * call this. */
+export async function assertOwnerMayResumeCancellation(
+  db: SettlementTx,
+  bookingId: number
+) {
+  await db.transaction(async tx => {
+    const [booking] = await tx
+      .select()
+      .from(bookings)
+      .where(eq(bookings.id, bookingId))
+      .for("update");
+    if (!booking) throw unavailable("Cancellation booking missing");
+    await assertTenantOperational(tx, booking.tenantId);
+    const [saved] = await tx
+      .select()
+      .from(ordinaryBookingRefunds)
+      .where(eq(ordinaryBookingRefunds.bookingId, bookingId))
+      .for("update");
+    if (
+      saved &&
+      (saved.status === "review_required" ||
+        saved.errorCode === "unknown_provider_outcome")
+    )
+      throw unavailable(
+        "Cancellation refund is awaiting admin review; it cannot be resumed here"
+      );
+  });
+}
+
 /** Decision 7: the per-intent parts of a cancellation drawn on more than one
  * collection, in draw order. Empty for a single-intent cancellation. */
 export async function getRefundParts(tx: SettlementTx, bookingId: number) {
