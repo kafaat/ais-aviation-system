@@ -1395,6 +1395,59 @@ nativeDescribe.sequential(
         expect(await refundLedger()).toEqual(ledgerBefore);
       });
 
+      // Owner decision (20 Dec): a share under review shows its posted refund
+      // only when it was reviewed after a lost dispute and the provider has not
+      // reported the refund failed or canceled. Otherwise it shows zero.
+      const shownRefundA = async () =>
+        responseContracts.splitCancellation
+          .parse(await getSplitRefundCancellation(71, admin))
+          .plan?.items.find(i => i.splitId === 501)?.refundedAmount;
+
+      it("R5: a share reviewed after a lost dispute shows its posted refund until the provider fails it", async () => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        lostResponse();
+        await resumeA(customer);
+        await refundEvent("refund.updated", "evt_r5_shown_settled");
+        const [settled] = await splitItems();
+        expect(settled.status).toBe("succeeded");
+        await close("lost", payerA, "evt_r5_shown_lost");
+        expect((await splitItems())[0]).toMatchObject({
+          status: "review_required",
+          errorCode: "refund_after_lost_dispute",
+        });
+        expect(await shownRefundA()).toBe(settled.refundAmount);
+        provider.byId[`re_${payerA.payment_intent}`].status = "failed";
+        later(61);
+        await resumeA(admin);
+        expect((await splitItems())[0]).toMatchObject({
+          status: "review_required",
+          errorCode: "refund_after_lost_dispute",
+          providerStatus: "failed",
+        });
+        expect(await receiptA()).toBe(settled.refundAmount);
+        expect(await shownRefundA()).toBe(0);
+      });
+
+      it("R5: a share reviewed because the provider reversed its refund shows nothing refunded", async () => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        lostResponse();
+        await resumeA(customer);
+        await refundEvent("refund.updated", "evt_r5_reversed_settled");
+        const [settled] = await splitItems();
+        expect(settled.status).toBe("succeeded");
+        expect(await shownRefundA()).toBe(settled.refundAmount);
+        provider.byId[`re_${payerA.payment_intent}`].status = "failed";
+        await refundEvent("refund.failed", "evt_r5_reversed_failed");
+        expect((await splitItems())[0]).toMatchObject({
+          status: "review_required",
+          errorCode: "provider_reversed_refund",
+        });
+        expect(await receiptA()).toBe(settled.refundAmount);
+        expect(await shownRefundA()).toBe(0);
+      });
+
       it.each(
         ["webhook", "admin"].flatMap(path =>
           ["succeeded", "failed", "canceled", "requires_action"].map(

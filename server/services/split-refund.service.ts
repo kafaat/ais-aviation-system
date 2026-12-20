@@ -289,6 +289,10 @@ async function view(tx: SettlementTx, booking: Booking) {
     // Review is an operational state, not evidence that a posted refund vanished.
     // Only the persisted owned receipt proves money settled locally; a provider
     // success held for finance before settlement still has refundedAmount zero.
+    // Owner decision (20 Dec): report it only for a share reviewed after a
+    // lost dispute, and only while the provider has not reported the refund
+    // failed or canceled. Any other review, a provider reversal included,
+    // reports zero as before: the customer must not see money they never got.
     const receipts = await tx
       .select()
       .from(paymentReceipts)
@@ -314,7 +318,10 @@ async function view(tx: SettlementTx, booking: Booking) {
           refundedAmount:
             i.status === "succeeded"
               ? i.refundAmount
-              : i.status === "review_required" && i.refundId
+              : i.status === "review_required" &&
+                  i.refundId &&
+                  i.errorCode === REFUND_AFTER_LOST_DISPUTE &&
+                  !["failed", "canceled"].includes(i.providerStatus ?? "")
                 ? Math.min(
                     i.refundAmount,
                     receipts.find(
