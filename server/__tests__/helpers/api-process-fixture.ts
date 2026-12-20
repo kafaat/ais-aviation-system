@@ -156,6 +156,13 @@ export async function startApiProcessFixture(
     authorized: boolean;
   }> = [];
   const stripe = createHttpServer((request, response) => {
+    // The child API's readiness now includes its separate auth dependency.
+    // Own that read-only fixture explicitly; never count it as a Stripe call.
+    if (request.method === "GET" && request.url === "/auth/health") {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ status: "healthy" }));
+      return;
+    }
     const authorized = request.headers.authorization === `Bearer ${stripeKey}`;
     providerRequests.push({
       method: request.method,

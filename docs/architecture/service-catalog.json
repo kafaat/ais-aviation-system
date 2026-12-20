@@ -508,6 +508,7 @@
       "consumers": [
         "server/_core/index.ts",
         "server/routers/auth.ts",
+        "server/services/health.service.ts",
         "server/services/mobile-auth.service.ts"
       ],
       "dependencies": [
@@ -3388,6 +3389,7 @@
         "server/_core/logger.ts",
         "server/_core/stripe-transport.ts",
         "server/db.ts",
+        "server/services/auth-service.client.ts",
         "server/services/redis-cache.service.ts"
       ],
       "tableExpressions": {
@@ -5240,6 +5242,7 @@
         "server/services/retail-offer.service.ts",
         "server/services/split-checkout.service.ts",
         "server/services/split-payment.service.ts",
+        "server/services/split-refund-review.service.ts",
         "server/services/split-refund.service.ts",
         "server/services/tenant.service.ts",
         "server/services/ticket-documents.service.ts",
@@ -5356,12 +5359,14 @@
       "dependencies": [
         "drizzle/schema.ts",
         "server/services/outbox.service.ts",
+        "server/services/split-refund-review.service.ts",
         "server/services/ticket-coupons.service.ts",
         "server/services/wallet-funding.service.ts"
       ],
       "tableExpressions": {
         "reads": [
           "bookingRefundItems",
+          "bookingRefundPlans",
           "bookings",
           "financialLedger",
           "orderServiceRefunds",
@@ -7192,6 +7197,29 @@
       "replacement": null
     },
     {
+      "file": "server/services/split-refund-review.service.ts",
+      "lifecycle": "active",
+      "technicalOwner": "server/services/split-refund-review.service.ts",
+      "domain": "payments",
+      "accountableOwner": null,
+      "onCall": null,
+      "ownershipAcceptance": null,
+      "ownershipStatus": "unassigned",
+      "consumers": [
+        "server/services/payment-dispute.service.ts",
+        "server/services/split-refund.service.ts"
+      ],
+      "dependencies": [
+        "drizzle/schema.ts",
+        "server/services/outbox.service.ts"
+      ],
+      "tableExpressions": {
+        "reads": ["bookingRefundItems", "bookingRefundPlans"],
+        "writes": ["bookingRefundItems", "bookingRefundPlans"]
+      },
+      "replacement": null
+    },
+    {
       "file": "server/services/split-refund.service.ts",
       "lifecycle": "active",
       "technicalOwner": "server/services/split-refund.service.ts",
@@ -7218,6 +7246,7 @@
         "server/services/payment-dispute.service.ts",
         "server/services/payment-settlement.service.ts",
         "server/services/rbac.service.ts",
+        "server/services/split-refund-review.service.ts",
         "server/services/tenant.service.ts",
         "server/services/ticket-coupons.service.ts",
         "server/services/zero-refund-cancellation.service.ts",

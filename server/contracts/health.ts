@@ -17,8 +17,13 @@ export const responseContracts = {
         responseTime: z.union([z.undefined(), outputNumber]).optional(),
         error: z.union([z.undefined(), z.string()]).optional(),
       }),
-      cache: z.object({
+      auth: z.object({
         status: z.enum(["pass", "fail"]),
+        responseTime: z.union([z.undefined(), outputNumber]).optional(),
+        error: z.union([z.undefined(), z.string()]).optional(),
+      }),
+      cache: z.object({
+        status: z.enum(["pass", "fail", "degraded"]),
         responseTime: z.union([z.undefined(), outputNumber]).optional(),
         error: z.union([z.undefined(), z.string()]).optional(),
       }),

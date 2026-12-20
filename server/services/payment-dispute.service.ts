@@ -1,3 +1,4 @@
+import { requireReview } from "./split-refund-review.service";
 /**
  * Provider dispute (chargeback) evidence.
  *
@@ -39,6 +40,7 @@ import type Stripe from "stripe";
 import { z } from "zod";
 import {
   bookingRefundItems,
+  bookingRefundPlans,
   bookings,
   financialLedger,
   orderServiceRefunds,
@@ -353,6 +355,17 @@ export async function savedRefundDisputeGate(
   return { state: "clear" };
 }
 
+/** The lost disputes on this collection whose amount the bank has returned,
+ * also while another dispute on the booking still has funds withdrawn (when
+ * savedRefundDisputeGate reports "held"). The caller holds the booking lock. */
+export async function lostDisputeIds(
+  tx: SettlementTx,
+  bookingId: number,
+  paymentIntentId: string
+) {
+  return (await refundHolds(tx, bookingId, [paymentIntentId])).lost;
+}
+
 /** Saved refund commands that a lost dispute settles are closed with this
  * code and no provider refund; a part the chargeback does not cover is sent
  * to the provider. No ledger row is written for the settled part: the
@@ -665,6 +678,40 @@ export async function recordVerifiedDispute(
       wallet: ownerWallet,
       eventId: dispute.eventId,
     });
+
+  // A refund may have settled before this lost close arrived. Surface the
+  // overlap to finance without undoing that receipt or posting money again.
+  if (
+    ownerBooking &&
+    (await lostDisputeIds(tx, ownerBooking.id, dispute.paymentIntentId)).length
+  ) {
+    await tx
+      .select()
+      .from(bookingRefundPlans)
+      .where(eq(bookingRefundPlans.bookingId, ownerBooking.id))
+      .for("update");
+    const items = await tx
+      .select()
+      .from(bookingRefundItems)
+      .where(eq(bookingRefundItems.bookingId, ownerBooking.id))
+      .orderBy(bookingRefundItems.splitId)
+      .for("update");
+    for (const item of items) {
+      if (
+        item.paymentIntentId === dispute.paymentIntentId &&
+        item.status === "succeeded" &&
+        item.refundId &&
+        item.refundAmount > 0
+      ) {
+        await requireReview(
+          tx,
+          ownerBooking,
+          item,
+          "refund_after_lost_dispute"
+        );
+      }
+    }
+  }
 
   const couponTransitions =
     receipt.bookingId && couponEvents.has(dispute.eventType)

@@ -1,3 +1,4 @@
+import { requireReview, updatePlanStatus } from "./split-refund-review.service";
 import { assertNoFlownCouponForCancellation } from "./ticket-coupons.service";
 import { assertNoOrderRefundPending } from "./order-refunds.service";
 import {
@@ -7,6 +8,7 @@ import {
   DISPUTE_HOLD_ERROR,
   DISPUTE_HOLD_RETRY_MS,
   lostDisputeCover,
+  lostDisputeIds,
   savedRefundDisputeGate,
 } from "./payment-dispute.service";
 import { randomUUID } from "node:crypto";
@@ -284,6 +286,13 @@ async function view(tx: SettlementTx, booking: Booking) {
       .select()
       .from(paymentSplits)
       .where(eq(paymentSplits.bookingId, booking.id));
+    // Review is an operational state, not evidence that a posted refund vanished.
+    // Only the persisted owned receipt proves money settled locally; a provider
+    // success held for finance before settlement still has refundedAmount zero.
+    const receipts = await tx
+      .select()
+      .from(paymentReceipts)
+      .where(eq(paymentReceipts.bookingId, booking.id));
     return {
       splitFunded: true,
       quote: null,
@@ -302,8 +311,23 @@ async function view(tx: SettlementTx, booking: Booking) {
           paidAmount: i.collectedAmount,
           refundAmount: i.refundAmount,
           status: i.status,
-          refundedAmount: i.status === "succeeded" ? i.refundAmount : 0,
+          refundedAmount:
+            i.status === "succeeded"
+              ? i.refundAmount
+              : i.status === "review_required" && i.refundId
+                ? Math.min(
+                    i.refundAmount,
+                    receipts.find(
+                      r =>
+                        r.paymentIntentId === i.paymentIntentId &&
+                        r.userId === booking.userId &&
+                        r.kind === "split_payment" &&
+                        r.targetId === i.splitId
+                    )?.refundedAmount ?? 0
+                  )
+                : 0,
           refundId: i.refundId,
+          providerStatus: i.providerStatus,
           errorCode: i.errorCode,
         })),
       },
@@ -480,59 +504,82 @@ export async function reserveSplitRefundCancellation(
   });
 }
 
-async function updatePlanStatus(tx: SettlementTx, booking: Booking) {
-  const plan = await lockPlan(tx, booking.id);
-  if (!plan) throw new Error("Refund plan missing");
-  const items = await lockItems(tx, booking.id);
-  const status = items.some(i =>
-    ["failed", "review_required"].includes(i.status)
-  )
-    ? "review_required"
-    : items.length >= 2 && items.every(i => i.status === "succeeded")
-      ? "completed"
-      : "processing";
-  if (status === plan.status) return;
-  await tx
-    .update(bookingRefundPlans)
-    .set({ status })
-    .where(eq(bookingRefundPlans.bookingId, booking.id));
-  await recordEvent(tx, {
-    aggregateType: "booking",
-    aggregateId: booking.id,
-    tenantId: booking.tenantId,
-    eventType: `booking.split_refund_${status}`,
-    payload: {
-      bookingId: booking.id,
-      planId: plan.id,
-      refundAmount: plan.refundAmount,
-      cancellationFee: plan.cancellationFee,
-    },
-  });
-}
-async function requireReview(
+/** Owner decision ("surface it to finance"): a provider refund of a share
+ * whose payer has lost a dispute on the same collection is reviewed by finance,
+ * never settled as an ordinary refund; the customer may be repaid twice. */
+export const REFUND_AFTER_LOST_DISPUTE = "refund_after_lost_dispute";
+/** Applies that decision on every settlement path: the provider's response or
+ * history (processItem) and its verified refund events. A refund that can
+ * still pay the payer (not failed or canceled) of a share not yet settled is
+ * kept on the share and sent to finance review when a dispute on the share's
+ * collection is lost, also while another dispute still has funds withdrawn.
+ * Returns whether it did. The caller holds the booking lock and has matched
+ * the refund to the share. */
+async function reviewRefundAfterLostDispute(
   tx: SettlementTx,
   booking: Booking,
   item: Item,
-  code: string
+  refund: Stripe.Refund
 ) {
-  if (item.status === "review_required" && item.errorCode === code) return;
+  const unsettled =
+    ["queued", "requesting", "pending"].includes(item.status) ||
+    (item.status === "review_required" &&
+      item.errorCode === "unknown_provider_outcome");
+  if (
+    !unsettled ||
+    refund.status === "failed" ||
+    refund.status === "canceled" ||
+    !(await lostDisputeIds(tx, booking.id, item.paymentIntentId)).length
+  )
+    return false;
   await tx
     .update(bookingRefundItems)
-    .set({ status: "review_required", errorCode: code })
+    .set({ refundId: refund.id, providerStatus: refund.status })
+    .where(eq(bookingRefundItems.id, item.id));
+  await requireReview(tx, booking, item, REFUND_AFTER_LOST_DISPUTE);
+  return true;
+}
+/** Refresh verified evidence without resolving finance's decision or posting money.
+ * Delayed nonterminal events must not erase a terminal provider outcome. */
+async function refreshFinanceEvidence(
+  tx: SettlementTx,
+  booking: Booking,
+  item: Item,
+  refund: Stripe.Refund
+) {
+  if (
+    item.status !== "review_required" ||
+    item.errorCode !== REFUND_AFTER_LOST_DISPUTE
+  )
+    return false;
+  // Failed/canceled outcomes are final; an older success cannot revive them.
+  if (["failed", "canceled"].includes(item.providerStatus ?? "")) return true;
+  const terminal = ["succeeded", "failed", "canceled"];
+  if (
+    terminal.includes(item.providerStatus ?? "") &&
+    !terminal.includes(refund.status ?? "")
+  )
+    return true;
+  if (item.refundId === refund.id && item.providerStatus === refund.status)
+    return true;
+  await tx
+    .update(bookingRefundItems)
+    .set({ refundId: refund.id, providerStatus: refund.status })
     .where(eq(bookingRefundItems.id, item.id));
   await recordEvent(tx, {
     aggregateType: "booking",
     aggregateId: booking.id,
     tenantId: booking.tenantId,
-    eventType: "booking.split_refund_item_review",
+    eventType: "booking.split_refund_item_updated",
     payload: {
       bookingId: booking.id,
       splitId: item.splitId,
       requestId: item.id,
-      code,
+      status: item.status,
+      providerStatus: refund.status,
     },
   });
-  await updatePlanStatus(tx, booking);
+  return true;
 }
 const reference = (value: string | { id: string } | null) =>
   typeof value === "string" ? value : value?.id;
@@ -604,6 +651,7 @@ export async function recordVerifiedSplitRefund(
     await requireReview(tx, booking, item, "provider_refund_conflict");
     return true;
   }
+  if (await refreshFinanceEvidence(tx, booking, item, refund)) return true;
   const failed = refund.status === "failed" || refund.status === "canceled";
   // Terminal failure/review cannot be undone by an older success or pending event.
   if (["failed", "review_required"].includes(item.status)) return true;
@@ -612,6 +660,10 @@ export async function recordVerifiedSplitRefund(
       await requireReview(tx, booking, item, "provider_reversed_refund");
     return true;
   }
+  // A refund that can still pay out, reported after the payer's lost dispute,
+  // is never recorded as an ordinary refund (see reviewRefundAfterLostDispute).
+  if (await reviewRefundAfterLostDispute(tx, booking, item, refund))
+    return true;
   const status = failed
     ? "failed"
     : refund.status === "succeeded"
@@ -673,7 +725,8 @@ export async function recordVerifiedSplitRefund(
 async function processItem(bookingId: number, splitId: number, actor?: Actor) {
   const db = dbOrThrow();
   // A share that may already have reached the provider is never reissued after
-  // a lost dispute: it is reconciled from provider history or reviewed.
+  // a lost dispute: it is looked up in provider history and reviewed, either
+  // as unknown or, when a refund is found, by finance (see settlement below).
   let noNewRefund = false;
   const item = await db.transaction(async tx => {
     const booking = await lockBooking(tx, bookingId, actor);
@@ -721,12 +774,19 @@ async function processItem(bookingId: number, splitId: number, actor?: Actor) {
       item.status === "succeeded" ||
       item.status === "failed" ||
       (item.status === "review_required" &&
-        item.errorCode !== "unknown_provider_outcome")
+        item.errorCode !== "unknown_provider_outcome" &&
+        !(
+          actor &&
+          isAdmin(actor.role) &&
+          item.errorCode === REFUND_AFTER_LOST_DISPUTE &&
+          item.refundId
+        ))
     )
       return null;
     // A share reserved before a dispute withdrew the funds waits, queued and
     // retryable, while the dispute holds them. An existing provider refund
-    // still reconciles. After a lost dispute on this payer's collection the
+    // still reconciles, unless a dispute on its collection is lost (see
+    // settlement below). After a lost dispute on this payer's collection the
     // bank has returned the money: a share it covers is closed with no
     // provider refund; the other payers' shares proceed.
     let gate = item.refundId
@@ -861,6 +921,11 @@ async function processItem(bookingId: number, splitId: number, actor?: Actor) {
         await requireReview(tx, booking, current, "provider_refund_conflict");
         return;
       }
+      // Owner decision (N3): rechecked here under the booking lock, as the
+      // dispute may have been lost while this call was with the provider.
+      // Before the V4 rule below, so a flagged share gets the finance code.
+      if (await reviewRefundAfterLostDispute(tx, booking, current, verified))
+        return;
       // A previously unknown result may now be safely recovered from Stripe.
       if (
         current.status === "review_required" &&
@@ -868,9 +933,15 @@ async function processItem(bookingId: number, splitId: number, actor?: Actor) {
       ) {
         // Owner decision (V4): a flag that committed while a non-admin's
         // resume was in flight stays with the admin, as the check before the
-        // provider call already requires; the admin's resume recovers it from
-        // the same verified provider refund.
-        if (actor && !isAdmin(actor.role)) return;
+        // provider call already requires. The refund is kept, so the admin's
+        // resume retrieves that same verified refund by its id.
+        if (actor && !isAdmin(actor.role)) {
+          await tx
+            .update(bookingRefundItems)
+            .set({ refundId: verified.id, providerStatus: verified.status })
+            .where(eq(bookingRefundItems.id, item.id));
+          return;
+        }
         await tx
           .update(bookingRefundItems)
           .set({ status: "requesting", errorCode: null })
