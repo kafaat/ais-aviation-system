@@ -22,9 +22,15 @@ test("owner revalidates an open local coupon to a different date once and recove
     "INSERT INTO airlines(code,name) VALUES (?, 'Local date fixture')",
     [carrier]
   );
+  // Dynamic pricing is seasonal by departure month, so a week that crosses a
+  // month end reprices the fare and the change is no longer a revalidation.
+  // Keep both dates in one month and beyond 30 days (one advance tier).
+  const monthIn = (days: number) =>
+    new Date(Date.now() + days * 86_400_000).getUTCMonth();
+  const daysOut = monthIn(42) === monthIn(49) ? 42 : 35;
   await rows(
-    "UPDATE flights SET airlineId=(SELECT id FROM airlines WHERE code=?), flightNumber=?, departureTime=TIMESTAMP(DATE(UTC_TIMESTAMP())+INTERVAL 42 DAY, '12:00:00'), arrivalTime=TIMESTAMP(DATE(UTC_TIMESTAMP())+INTERVAL 42 DAY, '14:00:00') WHERE id IN (?,?)",
-    [carrier, `R${from}`, from, to]
+    "UPDATE flights SET airlineId=(SELECT id FROM airlines WHERE code=?), flightNumber=?, departureTime=TIMESTAMP(DATE(UTC_TIMESTAMP())+INTERVAL ? DAY, '12:00:00'), arrivalTime=TIMESTAMP(DATE(UTC_TIMESTAMP())+INTERVAL ? DAY, '14:00:00') WHERE id IN (?,?)",
+    [carrier, `R${from}`, daysOut, daysOut, from, to]
   );
   await rows(
     "UPDATE flights SET departureTime=departureTime+INTERVAL 7 DAY, arrivalTime=arrivalTime+INTERVAL 7 DAY WHERE id=?",
