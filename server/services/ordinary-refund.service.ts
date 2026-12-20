@@ -35,6 +35,7 @@ import {
 import { recordEvent } from "./outbox.service";
 import { isAdmin } from "./rbac.service";
 import { quoteCancellationPolicy } from "./cancellation-policy.service";
+import { assertTenantOperational } from "./tenant.service";
 
 type Intent = typeof ordinaryBookingRefunds.$inferSelect;
 type Part = typeof ordinaryBookingRefundParts.$inferSelect;
@@ -67,6 +68,40 @@ export async function getOrdinaryRefundCancellation(
     .where(eq(ordinaryBookingRefunds.bookingId, bookingId))
     .limit(1);
   return intent;
+}
+
+/** Owner decision: a non-admin resuming a saved cancellation, under the
+ * booking lock and before any provider call. The airline must be operational,
+ * so a suspension that lands after createRefund's preflight still refuses. A
+ * command flagged for review, or whose provider outcome is unknown, waits for
+ * an admin, as the worker leaves it; admin, worker and webhook paths do not
+ * call this. */
+export async function assertOwnerMayResumeCancellation(
+  db: SettlementTx,
+  bookingId: number
+) {
+  await db.transaction(async tx => {
+    const [booking] = await tx
+      .select()
+      .from(bookings)
+      .where(eq(bookings.id, bookingId))
+      .for("update");
+    if (!booking) throw unavailable("Cancellation booking missing");
+    await assertTenantOperational(tx, booking.tenantId);
+    const [saved] = await tx
+      .select()
+      .from(ordinaryBookingRefunds)
+      .where(eq(ordinaryBookingRefunds.bookingId, bookingId))
+      .for("update");
+    if (
+      saved &&
+      (saved.status === "review_required" ||
+        saved.errorCode === "unknown_provider_outcome")
+    )
+      throw unavailable(
+        "Cancellation refund is awaiting admin review; it cannot be resumed here"
+      );
+  });
 }
 
 /** Decision 7: the per-intent parts of a cancellation drawn on more than one
@@ -114,6 +149,10 @@ export async function reserveOrdinaryRefundCancellation(
         code: "FORBIDDEN",
         message: "Cancellation owner changed; refresh the booking",
       });
+    // A suspension that lands after createRefund's preflight still refuses a
+    // non-admin here, ordered against it by the tenant share lock.
+    if (!isAdmin(input.actor.role))
+      await assertTenantOperational(tx, booking.tenantId);
     const [saved] = await tx
       .select()
       .from(ordinaryBookingRefunds)
@@ -257,6 +296,10 @@ export async function reserveOrdinaryRefundAcrossIntents(
         code: "FORBIDDEN",
         message: "Cancellation owner changed; refresh the booking",
       });
+    // A suspension that lands after createRefund's preflight still refuses a
+    // non-admin here, ordered against it by the tenant share lock.
+    if (!isAdmin(input.actor.role))
+      await assertTenantOperational(tx, booking.tenantId);
     const [saved] = await tx
       .select()
       .from(ordinaryBookingRefunds)

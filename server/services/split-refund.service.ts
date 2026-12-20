@@ -36,6 +36,8 @@ import {
 import { settleVerifiedRefund } from "./payment-settlement.service";
 import { recordEvent } from "./outbox.service";
 import { isAdmin } from "./rbac.service";
+import { purchaserBookingCondition } from "./access-control.service";
+import { assertTenantOperational } from "./tenant.service";
 
 type Actor = { id: number; role: string; tenantId?: number | null };
 type Booking = typeof bookings.$inferSelect;
@@ -48,19 +50,23 @@ const dbOrThrow = () => {
   if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
   return db;
 };
+/** Without an actor (worker, webhook) the booking is locked unscoped. A
+ * non-admin actor uses the purchaser scope: a personal account (no tenant)
+ * owns its booking on any airline; an airline user only within its tenant. */
 async function lockBooking(tx: SettlementTx, bookingId: number, actor?: Actor) {
   const [booking] = await tx
     .select()
     .from(bookings)
-    .where(eq(bookings.id, bookingId))
+    .where(
+      and(
+        eq(bookings.id, bookingId),
+        actor && !isAdmin(actor.role)
+          ? purchaserBookingCondition(actor.id, actor.tenantId)
+          : undefined
+      )
+    )
     .for("update");
-  if (
-    !booking ||
-    (actor &&
-      !isAdmin(actor.role) &&
-      (actor.id !== booking.userId ||
-        (actor.tenantId !== undefined && actor.tenantId !== booking.tenantId)))
-  )
+  if (!booking)
     throw new TRPCError({ code: "NOT_FOUND", message: "Booking not found" });
   return booking;
 }
@@ -364,6 +370,9 @@ export async function reserveSplitRefundCancellation(
     throw new TRPCError({ code: "BAD_REQUEST" });
   return await dbOrThrow().transaction(async tx => {
     const booking = await lockBooking(tx, input.bookingId, actor);
+    // Self-service cancellation needs an operational airline (owner decision).
+    if (!isAdmin(actor.role))
+      await assertTenantOperational(tx, booking.tenantId);
     const previous = await lockPlan(tx, booking.id);
     if (previous) {
       if (previous.refundAmount === 0 && input.confirmNoRefund !== true)
@@ -668,11 +677,29 @@ async function processItem(bookingId: number, splitId: number, actor?: Actor) {
   let noNewRefund = false;
   const item = await db.transaction(async tx => {
     const booking = await lockBooking(tx, bookingId, actor);
+    // An owner's resume needs an operational airline; the worker (no actor)
+    // keeps completing shares reserved before a suspension.
+    if (actor && !isAdmin(actor.role))
+      await assertTenantOperational(tx, booking.tenantId);
     if (!(await lockPlan(tx, bookingId)))
       throw unavailable("Cancellation plan not found");
-    const item = (await lockItems(tx, bookingId)).find(
-      i => i.splitId === splitId
-    );
+    const items = await lockItems(tx, bookingId);
+    // Owner decision: resolving or pushing a share flagged for review, or
+    // whose provider outcome is unknown, is the admin's action; an owner
+    // waits, as the worker leaves it. Checked before any provider call.
+    if (
+      actor &&
+      !isAdmin(actor.role) &&
+      items.some(
+        i =>
+          i.status === "review_required" ||
+          i.errorCode === "unknown_provider_outcome"
+      )
+    )
+      throw unavailable(
+        "Cancellation refund is awaiting admin review; it cannot be resumed here"
+      );
+    const item = items.find(i => i.splitId === splitId);
     if (!item)
       throw new TRPCError({
         code: "NOT_FOUND",
