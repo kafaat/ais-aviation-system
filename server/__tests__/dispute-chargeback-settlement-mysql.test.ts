@@ -1211,6 +1211,133 @@ nativeDescribe.sequential(
         await expectFinanceReview();
       });
 
+      // A refund that failed or was canceled pays no one, so the share fails
+      // as usual after the lost close; it is not sent to finance review.
+      it.each([
+        { case: "refund.failed", event: "refund.failed", status: "failed" },
+        {
+          case: "a canceled refund.updated",
+          event: "refund.updated",
+          status: "canceled",
+        },
+      ])(
+        "N3 webhook: $case after the payer's lost close fails the share as usual",
+        async ({ event, status }) => {
+          await splitFunding();
+          await reserveSplitCancellation();
+          lostResponse();
+          await resumeA(customer);
+          await withdraw(payerA);
+          await close("lost", payerA);
+          provider.byId[`re_${payerA.payment_intent}`].status = status;
+          await refundEvent(event, "evt_native_s08_refund_a_unpaid");
+          const [a] = await splitItems();
+          expect([a.status, a.errorCode]).toEqual([
+            "failed",
+            "provider_refund_failed",
+          ]);
+          expect(await receiptA()).toBe(0);
+          expect(await refundLedger()).toEqual([]);
+          expect((await reviewEvents()).map(e => e.code)).not.toContain(
+            "refund_after_lost_dispute"
+          );
+        }
+      );
+
+      // Only a lost dispute sends the share to finance. A dispute that only
+      // has funds withdrawn does not stop a refund already sent from being
+      // settled; if that dispute is lost later, nothing is raised (known
+      // limit, recorded with the owner's N3 decision).
+      it("N3 webhook: a refund event while the payer's dispute only has funds withdrawn settles the share", async () => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        lostResponse();
+        await resumeA(customer);
+        await withdraw(payerA);
+        await refundEvent("refund.updated", "evt_native_s08_refund_a_held");
+        const [a] = await splitItems();
+        expect(a).toMatchObject({
+          status: "succeeded",
+          errorCode: null,
+          refundId: `re_${payerA.payment_intent}`,
+        });
+        expect(await receiptA()).toBe(a.refundAmount);
+        expect(await reviewEvents()).toEqual([]);
+      });
+
+      // N1 with N3: the worker flags payer A's share while the owner's call
+      // reads the provider list, and A's dispute is lost in the same window.
+      // The owner's call finds the refund and gives the share the finance
+      // code at once, instead of leaving it as an unknown outcome.
+      it("N3: a share flagged during the owner's in-flight call, whose payer's dispute is lost meanwhile, gets the finance code at once", async () => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        const [row] = await fixture.db
+          .select()
+          .from(schema.bookingRefundItems)
+          .where(eq(schema.bookingRefundItems.splitId, 501));
+        // Old enough for the worker to flag its outcome as unknown; payer B's
+        // share is not due.
+        await fixture.db
+          .update(schema.bookingRefundItems)
+          .set({ requestedAt: new Date(Date.now() - 24 * 3600_000) } as any)
+          .where(eq(schema.bookingRefundItems.id, row.id));
+        await fixture.db
+          .update(schema.bookingRefundItems)
+          .set({ nextAttemptAt: new Date(Date.now() + 3600_000) })
+          .where(eq(schema.bookingRefundItems.splitId, 502));
+        const request = JSON.parse(row.requestPayload);
+        const refund = {
+          id: `re_${payerA.payment_intent}`,
+          object: "refund",
+          status: "succeeded",
+          amount: request.amount,
+          currency: "sar",
+          payment_intent: payerA.payment_intent,
+          charge: `ch_${payerA.payment_intent}`,
+          metadata: request.metadata,
+        };
+        provider.create = vi.fn(async () => {
+          throw new Error("The share was sent before; it is never sent again");
+        });
+        provider.beforeList = async () => {
+          provider.beforeList = async () => undefined;
+          await fixture.db
+            .update(schema.bookingRefundItems)
+            .set({ nextAttemptAt: new Date(Date.now() - 1000) })
+            .where(eq(schema.bookingRefundItems.id, row.id));
+          await expect(processPendingSplitRefunds()).resolves.toEqual({
+            scanned: 1,
+          });
+          await withdraw(payerA);
+          await close("lost", payerA);
+          provider.refund = refund;
+          provider.byId[refund.id] = refund;
+        };
+        await resumeA(customer);
+        const [a] = await splitItems();
+        expect(a).toMatchObject({
+          status: "review_required",
+          errorCode: "refund_after_lost_dispute",
+          refundId: refund.id,
+          providerStatus: "succeeded",
+        });
+        expect((await reviewEvents()).map(e => e.code)).toEqual([
+          "unknown_provider_outcome",
+          "refund_after_lost_dispute",
+        ]);
+        expect(await planStatus()).toBe("review_required");
+        later(61);
+        await resumeA(admin);
+        expect((await splitItems())[0]).toMatchObject({
+          status: "review_required",
+          errorCode: "refund_after_lost_dispute",
+        });
+        expect(await receiptA()).toBe(0);
+        expect(await refundLedger()).toEqual([]);
+        expect(provider.create).not.toHaveBeenCalled();
+      });
+
       it("a new split cancellation is refused after one payer's lost dispute", async () => {
         await splitFunding();
         const available = await getSplitRefundCancellation(71, customer);
