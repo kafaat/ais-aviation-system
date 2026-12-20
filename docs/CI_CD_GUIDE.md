@@ -489,8 +489,8 @@ From 15 December every open PR failed the same four checks, including a one-line
 On #440, the MySQL 8.0 "Migration Replay and Live Transaction Acceptance" job was cancelled at its `timeout-minutes: 25`. Two tests in `price-alert-delivery-mysql.test.ts` had failed. One hit a 10-second test timeout, and the next hit a duplicate key left by the first.
 
 - **Root cause.** The job has little headroom.
-  - On `main`, setup takes about 6 minutes and the native suite about 11 minutes (649 s for the "Verify native service boundaries" step).
-  - #440 adds refund tests that make the suite slower: its MySQL 9.7 job's suite took 654 s, against 449–495 s for `main`'s 9.7 job.
+  - On `main`, the steps outside the native suite take about 6 minutes (4.5 before it), and the suite itself ("Verify native service boundaries") took 510–857 s across recent 8.0 runs (649 s on `f3fbe9d`).
+  - #440's refund changes slow the refund suites: its MySQL 9.7 job's suite took 654 s, against 449–495 s for `main`'s 9.7 job. Most of that is in refund files #440 did not edit (servicing-refund-resolution about +130 s, refund-upgrade-intents about +125 s); the edited `ordinary-refund-mysql` adds about 30–40 s.
   - The first 8.0 run was slower again, at 1155 s. Per-file ratios against `main` ranged from 0.5 to 4.1, so the slowdown was not uniform.
 - **Treatment.** One re-run of the failed job. It passed, with the step at 781 s.
 - **Rule.** Before calling a cancelled or timed-out job a runner problem, compare it with `main`'s run of the same job and MySQL version. Say how much suite time the PR itself adds.
