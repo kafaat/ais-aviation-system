@@ -1149,6 +1149,12 @@ nativeDescribe.sequential(
           dispute: true,
         },
         {
+          case: "a requires_action refund after its payer's lost close",
+          event: "refund.updated",
+          status: "requires_action",
+          dispute: true,
+        },
+        {
           case: "a refund.updated success with no dispute (control)",
           event: "refund.updated",
           status: "succeeded",
@@ -1244,11 +1250,60 @@ nativeDescribe.sequential(
         }
       );
 
-      // Only a lost dispute sends the share to finance. A dispute that only
-      // has funds withdrawn does not stop a refund already sent from being
-      // settled; if that dispute is lost later, nothing is raised (known
-      // limit, recorded with the owner's N3 decision).
-      it("N3 webhook: a refund event while the payer's dispute only has funds withdrawn settles the share", async () => {
+      // A share already pending (its refund saved), whose payer's dispute is
+      // then lost, goes to finance when its refund succeeds, whether the
+      // provider's event or the worker's poll reports it.
+      it.each([{ path: "webhook" }, { path: "worker" }])(
+        "N3: a pending share whose payer's dispute is then lost goes to finance when its refund succeeds ($path)",
+        async ({ path }) => {
+          await splitFunding();
+          await reserveSplitCancellation();
+          distinctRefunds("pending");
+          await resumeA(customer);
+          expect((await splitItems())[0]).toMatchObject({
+            status: "pending",
+            refundId: `re_${payerA.payment_intent}`,
+          });
+          await withdraw(payerA);
+          await close("lost", payerA);
+          provider.byId[`re_${payerA.payment_intent}`].status = "succeeded";
+          if (path === "webhook")
+            await refundEvent(
+              "refund.updated",
+              "evt_native_s08_refund_a_pending"
+            );
+          else {
+            later(10);
+            await processPendingSplitRefunds();
+          }
+          const [a] = await splitItems();
+          expect(a).toMatchObject({
+            status: "review_required",
+            errorCode: "refund_after_lost_dispute",
+            refundId: `re_${payerA.payment_intent}`,
+            providerStatus: "succeeded",
+          });
+          expect(await planStatus()).toBe("review_required");
+          expect(await receiptA()).toBe(0);
+          expect(
+            (await refundLedger()).filter(
+              row => row.paymentIntentId === payerA.payment_intent
+            )
+          ).toEqual([]);
+          expect(
+            (await reviewEvents())
+              .filter(event => event.splitId === 501)
+              .map(event => event.code)
+          ).toEqual(["refund_after_lost_dispute"]);
+          expect(sentTo(payerA.payment_intent)).toBe(1);
+        }
+      );
+
+      // Known limit, pinned so that a change to it is deliberate. Only a lost
+      // dispute sends a share to finance. While the payer's dispute only has
+      // funds withdrawn, a refund event settles the share as usual; if that
+      // dispute is lost afterwards, nothing raises it again.
+      it("known limit (N3): a refund event while the payer's dispute only has funds withdrawn settles the share, and a later lost close raises nothing", async () => {
         await splitFunding();
         await reserveSplitCancellation();
         lostResponse();
@@ -1260,6 +1315,19 @@ nativeDescribe.sequential(
           status: "succeeded",
           errorCode: null,
           refundId: `re_${payerA.payment_intent}`,
+        });
+        expect(await receiptA()).toBe(a.refundAmount);
+        await close("lost", payerA);
+        later(200);
+        await processPendingSplitRefunds();
+        await resumeA(admin);
+        await refundEvent(
+          "refund.updated",
+          "evt_native_s08_refund_a_held_again"
+        );
+        expect((await splitItems())[0]).toMatchObject({
+          status: "succeeded",
+          errorCode: null,
         });
         expect(await receiptA()).toBe(a.refundAmount);
         expect(await reviewEvents()).toEqual([]);
