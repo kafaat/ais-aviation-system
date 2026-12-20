@@ -38,8 +38,9 @@ const suite =
     : describe.skip;
 
 // Each case reseeds a native schema (fixture.reset) before it runs, which takes
-// several seconds on a loaded CI runner. The default 10 s budget left a timed-out
-// case still writing while the next one seeded (duplicate key on airlines.PRIMARY).
+// several seconds on a loaded CI runner. The repo's 10 s testTimeout left a
+// timed-out case still writing while the next one seeded (duplicate key on
+// airlines.PRIMARY).
 const NATIVE_CASE_TIMEOUT_MS = 60_000;
 
 const neverQuiet = { startHour: 0, endHour: 0, timeZone: "UTC" };
