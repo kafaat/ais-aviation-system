@@ -37,6 +37,11 @@ const suite =
     ? describe
     : describe.skip;
 
+// Each case reseeds a native schema (fixture.reset) before it runs, which takes
+// several seconds on a loaded CI runner. The default 10 s budget left a timed-out
+// case still writing while the next one seeded (duplicate key on airlines.PRIMARY).
+const NATIVE_CASE_TIMEOUT_MS = 60_000;
+
 const neverQuiet = { startHour: 0, endHour: 0, timeZone: "UTC" };
 const USER = 9;
 
@@ -137,99 +142,115 @@ suite.sequential("price alert delivery cap on native MySQL", () => {
     outboxFailure.failNext = false;
   });
 
-  it("(a) keeps the cap after the customer deletes the delivered notifications", async () => {
-    await seedRoutes(4);
-    const first = await service.checkAlerts({ quietHours: neverQuiet });
-    assert.equal(first.alertsTriggered, 4);
-    assert.equal(first.deferredDailyCap, 1);
-    assert.equal(first.deferredQuietHours, 0);
-    let c = await counts();
-    assert.equal(c.inbox, 3);
-    assert.equal(c.ledger, 3);
-    assert.equal(c.stamped.length, 3);
+  it(
+    "(a) keeps the cap after the customer deletes the delivered notifications",
+    async () => {
+      await seedRoutes(4);
+      const first = await service.checkAlerts({ quietHours: neverQuiet });
+      assert.equal(first.alertsTriggered, 4);
+      assert.equal(first.deferredDailyCap, 1);
+      assert.equal(first.deferredQuietHours, 0);
+      let c = await counts();
+      assert.equal(c.inbox, 3);
+      assert.equal(c.ledger, 3);
+      assert.equal(c.stamped.length, 3);
 
-    // The inbox is mutable; the ledger is not.
-    await notificationService.deleteAllNotifications(USER);
-    c = await counts();
-    assert.equal(c.inbox, 0);
-    assert.equal(c.ledger, 3);
+      // The inbox is mutable; the ledger is not.
+      await notificationService.deleteAllNotifications(USER);
+      c = await counts();
+      assert.equal(c.inbox, 0);
+      assert.equal(c.ledger, 3);
 
-    const second = await service.checkAlerts({ quietHours: neverQuiet });
-    // Only the undelivered alert is eligible again; the three stamped ones
-    // are inside their cooldown. It stays deferred by the ledger count.
-    assert.equal(second.alertsTriggered, 1);
-    assert.equal(second.deferredDailyCap, 1);
-    c = await counts();
-    assert.equal(c.inbox, 0);
-    assert.equal(c.ledger, 3);
-    assert.equal(c.stamped.length, 3);
-  });
+      const second = await service.checkAlerts({ quietHours: neverQuiet });
+      // Only the undelivered alert is eligible again; the three stamped ones
+      // are inside their cooldown. It stays deferred by the ledger count.
+      assert.equal(second.alertsTriggered, 1);
+      assert.equal(second.deferredDailyCap, 1);
+      c = await counts();
+      assert.equal(c.inbox, 0);
+      assert.equal(c.ledger, 3);
+      assert.equal(c.stamped.length, 3);
+    },
+    NATIVE_CASE_TIMEOUT_MS
+  );
 
-  it("(b) parallel runs with one remaining slot deliver at most one alert", async () => {
-    await seedRoutes(2);
-    // Two deliveries already in the ledger for this user inside the window.
-    for (const alertId of [101, 102])
-      await outboxService.recordEvent(fixture.db, {
-        aggregateType: "user",
-        aggregateId: USER,
-        eventType: service.PRICE_ALERT_DELIVERED_EVENT,
-        tenantId: null,
-        payload: {
-          userId: USER,
-          alertId,
-          notificationId: alertId,
-          observedPrice: 9000,
-          observedAt: new Date().toISOString(),
-        },
+  it(
+    "(b) parallel runs with one remaining slot deliver at most one alert",
+    async () => {
+      await seedRoutes(2);
+      // Two deliveries already in the ledger for this user inside the window.
+      for (const alertId of [101, 102])
+        await outboxService.recordEvent(fixture.db, {
+          aggregateType: "user",
+          aggregateId: USER,
+          eventType: service.PRICE_ALERT_DELIVERED_EVENT,
+          tenantId: null,
+          payload: {
+            userId: USER,
+            alertId,
+            notificationId: alertId,
+            observedPrice: 9000,
+            observedAt: new Date().toISOString(),
+          },
+        });
+      const [r1, r2] = await Promise.all([
+        service.checkAlerts({ quietHours: neverQuiet }),
+        service.checkAlerts({ quietHours: neverQuiet }),
+      ]);
+      const c = await counts();
+      assert.equal(c.inbox, 1);
+      assert.equal(c.ledger, 3);
+      assert.equal(c.stamped.length, 1);
+      // Every triggered alert across both runs was either sent once, deferred
+      // by the cap, or found already delivered by the other run.
+      const triggered = r1.alertsTriggered + r2.alertsTriggered;
+      const accounted =
+        1 +
+        r1.deferredDailyCap +
+        r2.deferredDailyCap +
+        r1.alreadyDelivered +
+        r2.alreadyDelivered;
+      assert.equal(accounted, triggered);
+    },
+    NATIVE_CASE_TIMEOUT_MS
+  );
+
+  it(
+    "(c) a failure after the notification insert rolls everything back and the retry delivers once",
+    async () => {
+      await seedRoutes(1);
+      outboxFailure.failNext = true;
+      const failed = await service.checkAlerts({ quietHours: neverQuiet });
+      assert.equal(failed.alertsTriggered, 1);
+      let c = await counts();
+      assert.deepEqual(c, { inbox: 0, ledger: 0, stamped: [] });
+
+      const retried = await service.checkAlerts({ quietHours: neverQuiet });
+      assert.equal(retried.alertsTriggered, 1);
+      assert.equal(retried.alreadyDelivered, 0);
+      c = await counts();
+      assert.deepEqual(c, { inbox: 1, ledger: 1, stamped: [3] });
+
+      // A third run inside the cooldown neither duplicates nor re-stamps.
+      const third = await service.checkAlerts({ quietHours: neverQuiet });
+      assert.equal(third.alertsTriggered, 0);
+      c = await counts();
+      assert.deepEqual(c, { inbox: 1, ledger: 1, stamped: [3] });
+    },
+    NATIVE_CASE_TIMEOUT_MS
+  );
+
+  it(
+    "defers inside quiet hours without stamping the alert",
+    async () => {
+      await seedRoutes(1);
+      const result = await service.checkAlerts({
+        quietHours: { startHour: 0, endHour: 24, timeZone: "UTC" },
       });
-    const [r1, r2] = await Promise.all([
-      service.checkAlerts({ quietHours: neverQuiet }),
-      service.checkAlerts({ quietHours: neverQuiet }),
-    ]);
-    const c = await counts();
-    assert.equal(c.inbox, 1);
-    assert.equal(c.ledger, 3);
-    assert.equal(c.stamped.length, 1);
-    // Every triggered alert across both runs was either sent once, deferred
-    // by the cap, or found already delivered by the other run.
-    const triggered = r1.alertsTriggered + r2.alertsTriggered;
-    const accounted =
-      1 +
-      r1.deferredDailyCap +
-      r2.deferredDailyCap +
-      r1.alreadyDelivered +
-      r2.alreadyDelivered;
-    assert.equal(accounted, triggered);
-  });
-
-  it("(c) a failure after the notification insert rolls everything back and the retry delivers once", async () => {
-    await seedRoutes(1);
-    outboxFailure.failNext = true;
-    const failed = await service.checkAlerts({ quietHours: neverQuiet });
-    assert.equal(failed.alertsTriggered, 1);
-    let c = await counts();
-    assert.deepEqual(c, { inbox: 0, ledger: 0, stamped: [] });
-
-    const retried = await service.checkAlerts({ quietHours: neverQuiet });
-    assert.equal(retried.alertsTriggered, 1);
-    assert.equal(retried.alreadyDelivered, 0);
-    c = await counts();
-    assert.deepEqual(c, { inbox: 1, ledger: 1, stamped: [3] });
-
-    // A third run inside the cooldown neither duplicates nor re-stamps.
-    const third = await service.checkAlerts({ quietHours: neverQuiet });
-    assert.equal(third.alertsTriggered, 0);
-    c = await counts();
-    assert.deepEqual(c, { inbox: 1, ledger: 1, stamped: [3] });
-  });
-
-  it("defers inside quiet hours without stamping the alert", async () => {
-    await seedRoutes(1);
-    const result = await service.checkAlerts({
-      quietHours: { startHour: 0, endHour: 24, timeZone: "UTC" },
-    });
-    assert.equal(result.alertsTriggered, 1);
-    assert.equal(result.deferredQuietHours, 1);
-    assert.deepEqual(await counts(), { inbox: 0, ledger: 0, stamped: [] });
-  });
+      assert.equal(result.alertsTriggered, 1);
+      assert.equal(result.deferredQuietHours, 1);
+      assert.deepEqual(await counts(), { inbox: 0, ledger: 0, stamped: [] });
+    },
+    NATIVE_CASE_TIMEOUT_MS
+  );
 });
