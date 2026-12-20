@@ -42,6 +42,7 @@ export const splitCancellationContract = z.object({
           ]),
           refundedAmount: z.number().int(),
           refundId: z.string().nullable(),
+          providerStatus: z.string().nullable().optional(),
           errorCode: z.string().nullable(),
         })
       ),
