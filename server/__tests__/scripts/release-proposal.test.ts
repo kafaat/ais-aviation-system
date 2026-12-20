@@ -668,6 +668,93 @@ describe("release proposal Git lifecycle", () => {
     }
   );
 
+  it("refreshes a proposal after main was merged without updating its source marker", () => {
+    const f = fixture();
+    const first = propose(f);
+    pushProposal(f, first.head);
+    const mergedSource = advanceMain(f);
+    f.git("checkout", "--detach", first.head);
+    f.git("merge", "--no-edit", mergedSource);
+    const merged = f.git("rev-parse", "HEAD");
+    pushProposal(f, merged);
+    expect(committedFile(f, merged, "CHANGELOG.md")).toContain(
+      `<!-- ais-release-source: ${f.source} -->`
+    );
+    // New main changes after the merge still belong in the refreshed proposal.
+    const currentSource = advanceDocumentation(f);
+    const refreshed = propose(f, currentSource, "Merged main and latest docs");
+    expect(refreshed.prepared.previous_head).toBe(merged);
+    expect(f.git("rev-parse", `${refreshed.head}^1`)).toBe(merged);
+    expect(f.git("rev-parse", `${refreshed.head}^2`)).toBe(currentSource);
+    expect(f.git("diff", "--name-only", currentSource, refreshed.head)).toBe(
+      "CHANGELOG.md\npackage.json"
+    );
+    expect(committedFile(f, refreshed.head, "app.js")).toBe(
+      committedFile(f, currentSource, "app.js")
+    );
+    const pkg = JSON.parse(committedFile(f, refreshed.head, "package.json"));
+    expect(pkg.scripts.check).toBe("node --check app.js");
+    expect(pkg.version).toBe(version);
+    expect(committedFile(f, refreshed.head, "CHANGELOG.md")).toContain(
+      `<!-- ais-release-source: ${currentSource} -->`
+    );
+    pushProposal(f, refreshed.head);
+    expect(
+      propose(f, currentSource, "Merged main and latest docs")
+    ).toMatchObject({
+      changed: "false",
+      head: refreshed.head,
+    });
+  });
+
+  it.each(["application code", "package commands", "published history"])(
+    "still rejects proposal-only %s edits after a main merge",
+    change => {
+      const f = fixture();
+      const first = propose(f);
+      pushProposal(f, first.head);
+      const currentSource = advanceMain(f);
+      f.git("checkout", "--detach", first.head);
+      f.git("merge", "--no-edit", currentSource);
+      if (change === "application code") {
+        writeFileSync(
+          join(f.cwd, "app.js"),
+          "export const unreviewed = true;\n"
+        );
+      } else if (change === "package commands") {
+        const pkg = JSON.parse(
+          readFileSync(join(f.cwd, "package.json"), "utf8")
+        );
+        pkg.scripts.check = "node unreviewed.js";
+        writeFileSync(
+          join(f.cwd, "package.json"),
+          JSON.stringify(pkg, null, 2) + "\n"
+        );
+      } else {
+        writeFileSync(
+          join(f.cwd, "CHANGELOG.md"),
+          readFileSync(join(f.cwd, "CHANGELOG.md"), "utf8").replace(
+            "- Published contract.",
+            "- Unreviewed history."
+          )
+        );
+      }
+      f.git("add", ".");
+      f.git("commit", "-m", "proposal-only edit after main merge");
+      const edited = f.git("rev-parse", "HEAD");
+      pushProposal(f, edited);
+      expect(() => propose(f, currentSource)).toThrow(
+        change === "application code"
+          ? "Release proposal must change only package.json and CHANGELOG.md"
+          : change === "package commands"
+            ? "beyond the intended version bump"
+            : "published changelog history was edited"
+      );
+      expect(remoteProposal(f)).toBe(`${edited}\trefs/heads/${branch}`);
+      expect(f.git("status", "--porcelain")).toBe("");
+    }
+  );
+
   it("skips a stale source before mutating files or the release branch", () => {
     const f = fixture();
     const first = propose(f);
