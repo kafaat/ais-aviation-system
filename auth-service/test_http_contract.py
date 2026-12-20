@@ -5,6 +5,7 @@ import os
 import unittest
 from unittest.mock import patch
 
+import anyio.to_thread
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -229,6 +230,15 @@ class AuthHttpContractTest(unittest.TestCase):
         ]
         self.assertEqual(len(routes), 1)
         self.assertTrue(inspect.iscoroutinefunction(routes[0].endpoint))
+
+    def test_liveness_request_does_not_use_anyio_worker_dispatch(self):
+        with patch.object(
+            anyio.to_thread, "run_sync", wraps=anyio.to_thread.run_sync
+        ) as worker_dispatch:
+            response = self.client.get("/auth/live")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"alive": True})
+        worker_dispatch.assert_not_called()
 
     def test_liveness_remains_available_when_database_readiness_fails(self):
         class UnavailableDatabase:
