@@ -46,40 +46,14 @@ import {
 } from "../drizzle/schema";
 import { ENV } from "./_core/env";
 import { createServiceLogger } from "./_core/logger";
+import { readPoolConfig } from "./_core/db-pool-config";
 
 const log = createServiceLogger("database");
 
 // ============ Connection Pool Configuration ============
 
-/**
- * Production-optimized connection pool configuration
- * These settings are tuned for high-traffic aviation booking systems
- */
-export const POOL_CONFIG = {
-  // Connection limits
-  connectionLimit: parseInt(process.env.DB_POOL_SIZE || "20", 10),
-  maxIdle: parseInt(process.env.DB_MAX_IDLE || "10", 10),
-  idleTimeout: parseInt(process.env.DB_IDLE_TIMEOUT || "60000", 10), // 60 seconds
-
-  // Queue management
-  queueLimit: parseInt(process.env.DB_QUEUE_LIMIT || "0", 10), // 0 = unlimited
-  waitForConnections: true,
-
-  // Connection health
-  enableKeepAlive: true,
-  keepAliveInitialDelay: 10000, // 10 seconds
-
-  // Timeouts
-  connectTimeout: parseInt(process.env.DB_CONNECT_TIMEOUT || "10000", 10), // 10 seconds
-
-  // MySQL specific
-  multipleStatements: false, // Prevent SQL injection via multiple statements
-  namedPlaceholders: true,
-
-  // Timezone handling
-  timezone: "Z", // UTC
-  dateStrings: false,
-} as const;
+// Validate before initialization so an invalid admission budget fails explicitly.
+export const POOL_CONFIG = readPoolConfig();
 
 let _pool: mysql.Pool | null = null;
 let _db: MySql2Database<typeof schema> | null = null;
@@ -151,6 +125,7 @@ export function getPool(): mysql.Pool | null {
           event: "pool_initialized",
           connectionLimit: POOL_CONFIG.connectionLimit,
           maxIdle: POOL_CONFIG.maxIdle,
+          queueLimit: POOL_CONFIG.queueLimit,
         },
         "Database connection pool initialized"
       );

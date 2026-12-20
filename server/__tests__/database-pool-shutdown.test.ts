@@ -30,6 +30,32 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("owned database pool shutdown", () => {
+  it("passes a finite default queue budget to the owned mysql2 pool", async () => {
+    vi.stubEnv("DB_QUEUE_LIMIT", "");
+    const { getPool } = await import("../db");
+    getPool();
+    expect(fixture.createPool).toHaveBeenCalledWith(
+      expect.objectContaining({ queueLimit: 100 })
+    );
+  });
+
+  it("passes a finite operator queue budget to the owned mysql2 pool", async () => {
+    vi.stubEnv("DB_POOL_SIZE", "2");
+    vi.stubEnv("DB_QUEUE_LIMIT", "7");
+    vi.stubEnv("DB_MAX_IDLE", "");
+    const { getPool } = await import("../db");
+    getPool();
+    expect(fixture.createPool).toHaveBeenCalledWith(
+      expect.objectContaining({ connectionLimit: 2, maxIdle: 2, queueLimit: 7 })
+    );
+  });
+
+  it("rejects unlimited queues before a driver pool can be created", async () => {
+    vi.stubEnv("DB_QUEUE_LIMIT", "0");
+    await expect(import("../db")).rejects.toThrow(/DB_QUEUE_LIMIT/);
+    expect(fixture.createPool).not.toHaveBeenCalled();
+  });
+
   it("does not initialize a connection when no pool was used", async () => {
     const { closePool } = await import("../db");
     await closePool();
