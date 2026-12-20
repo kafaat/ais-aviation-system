@@ -508,6 +508,7 @@
       "consumers": [
         "server/_core/index.ts",
         "server/routers/auth.ts",
+        "server/services/health.service.ts",
         "server/services/mobile-auth.service.ts"
       ],
       "dependencies": [
@@ -3388,6 +3389,7 @@
         "server/_core/logger.ts",
         "server/_core/stripe-transport.ts",
         "server/db.ts",
+        "server/services/auth-service.client.ts",
         "server/services/redis-cache.service.ts"
       ],
       "tableExpressions": {
