@@ -85,11 +85,12 @@ const DATABASE_NAME = /^[a-z0-9_]{1,40}_test$/;
 const MYSQL_READY_BUDGET_MS = 60_000;
 const MYSQL_READY_INTERVAL_MS = 3_000;
 const MYSQL_PROBE_TIMEOUT_MS = 15_000;
-/** Each cleanup DROP has its own limit: a DROP waiting on a lock or a server
- * that stopped answering must not hold the run open. mysql2 ends such a query
- * with PROTOCOL_SEQUENCE_TIMEOUT, which the cleanup reads as unavailable and
- * answers with its one bounded reconnection. */
-const MYSQL_DROP_TIMEOUT_MS = 30_000;
+/** Each DROP and the CREATE of the disposable database has its own limit: a
+ * statement waiting on a metadata lock or on a server that stopped answering
+ * must not hold the run open. mysql2 ends such a query with
+ * PROTOCOL_SEQUENCE_TIMEOUT, which the runner reads as unavailable; cleanup
+ * then answers with its one bounded reconnection. */
+const MYSQL_DDL_TIMEOUT_MS = 30_000;
 /** Timers fire late and the last failed step still has to be handled, so the
  * probes stop this much before the budget; the wait as a whole, measured on a
  * real clock, then stays inside {@link MYSQL_READY_BUDGET_MS}. */
@@ -808,10 +809,16 @@ async function main(): Promise<number> {
     // The identifier passed the strict regex, so interpolation is safe.
     stage = "mysql.create";
     databaseCreated = true;
-    await admin.query(`DROP DATABASE IF EXISTS \`${databaseName}\``);
-    await admin.query(
-      `CREATE DATABASE \`${databaseName}\` CHARACTER SET ${ACCEPTANCE_DATABASE_CHARSET} COLLATE ${ACCEPTANCE_DATABASE_COLLATION}`
-    );
+    // Bounded like the cleanup DROP, so a stalled DROP or CREATE ends as a
+    // named mysql_unavailable failure instead of holding the run open.
+    await admin.query({
+      sql: `DROP DATABASE IF EXISTS \`${databaseName}\``,
+      timeout: MYSQL_DDL_TIMEOUT_MS,
+    });
+    await admin.query({
+      sql: `CREATE DATABASE \`${databaseName}\` CHARACTER SET ${ACCEPTANCE_DATABASE_CHARSET} COLLATE ${ACCEPTANCE_DATABASE_COLLATION}`,
+      timeout: MYSQL_DDL_TIMEOUT_MS,
+    });
 
     // The application logs every pool checkout at DEBUG; at that volume the
     // platform's log shipper drops thousands of lines, and the assertion that
@@ -902,7 +909,7 @@ async function main(): Promise<number> {
     const sql = `DROP DATABASE IF EXISTS \`${databaseName}\``;
     if (admin && !adminLost) {
       try {
-        await admin.query({ sql, timeout: MYSQL_DROP_TIMEOUT_MS });
+        await admin.query({ sql, timeout: MYSQL_DDL_TIMEOUT_MS });
         console.info(`[railway-acceptance] dropped ${databaseName}`);
         return "dropped" as const;
       } catch (error) {
@@ -927,7 +934,7 @@ async function main(): Promise<number> {
     }
     let failed = false;
     try {
-      await retry.connection.query({ sql, timeout: MYSQL_DROP_TIMEOUT_MS });
+      await retry.connection.query({ sql, timeout: MYSQL_DDL_TIMEOUT_MS });
       console.info(`[railway-acceptance] dropped ${databaseName}`);
       return "dropped" as const;
     } catch (error) {

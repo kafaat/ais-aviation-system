@@ -695,6 +695,63 @@ describe("railway acceptance runner: the cleanup DROP is bounded", () => {
   });
 });
 
+describe("railway acceptance runner: the DROP and CREATE before the run are bounded", () => {
+  const DDL_TIMEOUT_MS = 30_000;
+  // Stalls only the first statement that matches, which precedes the
+  // migration; every later statement, including the cleanup DROPs, answers.
+  const stallFirst = (prefix: string) => {
+    let stalled = false;
+    world.mysql.stallQuery = sql => {
+      if (stalled || !sql.startsWith(prefix)) return false;
+      stalled = true;
+      return true;
+    };
+  };
+
+  it.each([
+    { statement: "the DROP before CREATE", prefix: "DROP DATABASE" },
+    { statement: "the CREATE", prefix: "CREATE DATABASE" },
+  ])(
+    "ends as a named mysql_unavailable failure when $statement never returns",
+    async ({ prefix }) => {
+      stallFirst(prefix);
+
+      const run = await runRunner();
+
+      expect(run.exitCode).toBe(1);
+      const summary = run.summary as Summary;
+      expect(summary.cause).toBe("mysql_unavailable");
+      expect(summary.errors).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            stage: "mysql.create",
+            code: "PROTOCOL_SEQUENCE_TIMEOUT",
+          }),
+        ])
+      );
+      // The statement carried the limit and ended at it; nothing waited
+      // without one, and no migration or suite ran.
+      expect(world.mysql.unboundedStalls).toBe(0);
+      expect(world.mysql.stalledEnds).toHaveLength(1);
+      expect(world.spawned).toEqual([]);
+      expect(run.elapsedMs).toBeLessThanOrEqual(
+        READINESS_BUDGET_MS + 2 * DDL_TIMEOUT_MS + READINESS_BUDGET_MS
+      );
+      // The database may exist, so cleanup still drops it, on its one
+      // reconnection; the connection left with the stalled statement was
+      // closed at the socket, never ended.
+      expect(summary.cleanup?.mysql).toBe("dropped");
+      expect(drops().at(-1)).toBe(
+        "DROP DATABASE IF EXISTS `ais_acceptance_test`"
+      );
+      expect(world.mysql.hangingEnds).toBe(0);
+      const stuck = world.mysql.connections.filter(c => c.stuck);
+      expect(stuck).toHaveLength(1);
+      expect(stuck[0].socketClosed).toBe(true);
+    }
+  );
+});
+
 describe("railway acceptance runner: MySQL availability", () => {
   it("ends as a named mysql_unavailable failure when MySQL never becomes ready", async () => {
     world.mysql.connectFailure = () => serverShutdown();
