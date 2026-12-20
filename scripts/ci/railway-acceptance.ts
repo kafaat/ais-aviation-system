@@ -352,6 +352,21 @@ function boundedTimeout(deadline: number): number {
   return Math.max(1, Math.min(MYSQL_PROBE_TIMEOUT_MS, deadline - Date.now()));
 }
 
+/** Discards a MySQL connection that failed or timed out. mysql2 keeps a
+ * timed-out query as the active command, so `end()` would never settle, and
+ * its `destroy()` only half-closes the socket, which keeps the process alive
+ * until the server finishes the statement. Closing the socket itself lets the
+ * one-shot run exit on time. */
+function closeHard(connection: Connection): void {
+  connection.destroy();
+  const core = (
+    connection as unknown as {
+      connection?: { stream?: { destroy?: () => void } };
+    }
+  ).connection;
+  core?.stream?.destroy?.();
+}
+
 /** Opens a MySQL connection that has answered `SELECT 1`, retrying only
  * unavailability (shutdown in progress, refused, reset, DNS not yet back,
  * a server that accepts connections but does not answer). The whole wait,
@@ -394,7 +409,7 @@ async function connectMysql(
         );
       return { connection, readiness, error: null };
     } catch (error) {
-      connection?.destroy();
+      if (connection) closeHard(connection);
       readiness.lastCode = errorCode(error);
       readiness.waitedMs = Date.now() - started;
       if (
@@ -910,15 +925,20 @@ async function main(): Promise<number> {
       recordError("cleanup.mysql", retry.error);
       return "failed" as const;
     }
+    let failed = false;
     try {
       await retry.connection.query({ sql, timeout: MYSQL_DROP_TIMEOUT_MS });
       console.info(`[railway-acceptance] dropped ${databaseName}`);
       return "dropped" as const;
     } catch (error) {
+      failed = true;
       recordError("cleanup.mysql", error);
       return "failed" as const;
     } finally {
-      await retry.connection.end().catch(() => retry.connection.destroy());
+      // After a failed or timed-out DROP, end() can wait forever.
+      if (failed) closeHard(retry.connection);
+      else
+        await retry.connection.end().catch(() => closeHard(retry.connection));
     }
   };
 
@@ -977,7 +997,7 @@ async function main(): Promise<number> {
     await Promise.allSettled([
       connection
         ? adminLost
-          ? Promise.resolve(connection.destroy())
+          ? Promise.resolve(closeHard(connection))
           : connection.end()
         : null,
       cache
