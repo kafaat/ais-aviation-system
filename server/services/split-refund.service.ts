@@ -539,6 +539,37 @@ async function requireReview(
  * whose payer has lost a dispute on the same collection is reviewed by finance,
  * never settled as an ordinary refund; the customer may be repaid twice. */
 export const REFUND_AFTER_LOST_DISPUTE = "refund_after_lost_dispute";
+/** Applies that decision on every settlement path: the provider's response or
+ * history (processItem) and its verified refund events. A refund that can
+ * still pay the payer (not failed or canceled) of a share not yet settled is
+ * kept on the share and sent to finance review when a dispute on the share's
+ * collection is lost, also while another dispute still has funds withdrawn.
+ * Returns whether it did. The caller holds the booking lock and has matched
+ * the refund to the share. */
+async function reviewRefundAfterLostDispute(
+  tx: SettlementTx,
+  booking: Booking,
+  item: Item,
+  refund: Stripe.Refund
+) {
+  const unsettled =
+    ["queued", "requesting", "pending"].includes(item.status) ||
+    (item.status === "review_required" &&
+      item.errorCode === "unknown_provider_outcome");
+  if (
+    !unsettled ||
+    refund.status === "failed" ||
+    refund.status === "canceled" ||
+    !(await lostDisputeIds(tx, booking.id, item.paymentIntentId)).length
+  )
+    return false;
+  await tx
+    .update(bookingRefundItems)
+    .set({ refundId: refund.id, providerStatus: refund.status })
+    .where(eq(bookingRefundItems.id, item.id));
+  await requireReview(tx, booking, item, REFUND_AFTER_LOST_DISPUTE);
+  return true;
+}
 const reference = (value: string | { id: string } | null) =>
   typeof value === "string" ? value : value?.id;
 function requestForItem(item: Item): Stripe.RefundCreateParams {
@@ -617,6 +648,10 @@ export async function recordVerifiedSplitRefund(
       await requireReview(tx, booking, item, "provider_reversed_refund");
     return true;
   }
+  // A refund that can still pay out, reported after the payer's lost dispute,
+  // is never recorded as an ordinary refund (see reviewRefundAfterLostDispute).
+  if (await reviewRefundAfterLostDispute(tx, booking, item, refund))
+    return true;
   const status = failed
     ? "failed"
     : refund.status === "succeeded"
@@ -868,39 +903,25 @@ async function processItem(bookingId: number, splitId: number, actor?: Actor) {
         await requireReview(tx, booking, current, "provider_refund_conflict");
         return;
       }
-      const flaggedUnknown =
-        current.status === "review_required" &&
-        current.errorCode === "unknown_provider_outcome";
-      // The verified refund is kept on the share for whoever reviews it.
-      const keepRefund = () =>
-        tx
-          .update(bookingRefundItems)
-          .set({ refundId: verified.id, providerStatus: verified.status })
-          .where(eq(bookingRefundItems.id, item.id));
-      // Owner decision (N3): a refund that can still pay the payer, although
-      // a lost dispute on the same collection has already returned the money
-      // through the bank, is never settled here. Rechecked under the booking
-      // lock, as the dispute may have been lost while this call was with the
-      // provider. Finance reviews it, whoever resumes it.
-      if (
-        (flaggedUnknown ||
-          ["queued", "requesting", "pending"].includes(current.status)) &&
-        verified.status !== "failed" &&
-        verified.status !== "canceled" &&
-        (await lostDisputeIds(tx, bookingId, current.paymentIntentId)).length
-      ) {
-        await keepRefund();
-        await requireReview(tx, booking, current, REFUND_AFTER_LOST_DISPUTE);
+      // Owner decision (N3): rechecked here under the booking lock, as the
+      // dispute may have been lost while this call was with the provider.
+      // Before the V4 rule below, so a flagged share gets the finance code.
+      if (await reviewRefundAfterLostDispute(tx, booking, current, verified))
         return;
-      }
       // A previously unknown result may now be safely recovered from Stripe.
-      if (flaggedUnknown) {
+      if (
+        current.status === "review_required" &&
+        current.errorCode === "unknown_provider_outcome"
+      ) {
         // Owner decision (V4): a flag that committed while a non-admin's
         // resume was in flight stays with the admin, as the check before the
         // provider call already requires. The refund is kept, so the admin's
         // resume retrieves that same verified refund by its id.
         if (actor && !isAdmin(actor.role)) {
-          await keepRefund();
+          await tx
+            .update(bookingRefundItems)
+            .set({ refundId: verified.id, providerStatus: verified.status })
+            .where(eq(bookingRefundItems.id, item.id));
           return;
         }
         await tx

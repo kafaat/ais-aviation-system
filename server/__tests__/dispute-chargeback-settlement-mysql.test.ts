@@ -1022,17 +1022,29 @@ nativeDescribe.sequential(
             .orderBy(schema.outbox.id)
         ).map(row => row.payload as { splitId: number; code: string });
       }
+      // A verified provider event for a refund, payer A's by default.
+      const refundEvent = (
+        type: string,
+        id: string,
+        refund = provider.byId[`re_${payerA.payment_intent}`]
+      ) =>
+        fixture.db.transaction(tx =>
+          processStripeEvent(
+            tx as never,
+            { id, type, data: { object: refund } } as never
+          )
+        );
       // Payer A's share after finance review was required: its refund is
       // kept, its receipt and the ledger are untouched, and later resumes,
       // worker runs and a provider event leave it there. Payer B's share is
       // not part of this review and may proceed meanwhile.
-      async function expectFinanceReview() {
+      async function expectFinanceReview(providerStatus = "succeeded") {
         const [a, b] = await splitItems();
         expect(a).toMatchObject({
           status: "review_required",
           errorCode: "refund_after_lost_dispute",
           refundId: `re_${payerA.payment_intent}`,
-          providerStatus: "succeeded",
+          providerStatus,
         });
         expect(b).toMatchObject({ status: "queued", refundId: null });
         expect(await planStatus()).toBe("review_required");
@@ -1048,16 +1060,7 @@ nativeDescribe.sequential(
         await resumeA(admin);
         later(200);
         await processPendingSplitRefunds();
-        await fixture.db.transaction(tx =>
-          processStripeEvent(
-            tx as never,
-            {
-              id: "evt_native_s08_refund_a",
-              type: "refund.updated",
-              data: { object: provider.byId[`re_${payerA.payment_intent}`] },
-            } as never
-          )
-        );
+        await refundEvent("refund.updated", "evt_native_s08_refund_a");
         expect((await splitItems())[0]).toEqual(a);
         expect(sentTo(payerA.payment_intent)).toBe(sentToA);
         expect(await receiptA()).toBe(0);
@@ -1130,6 +1133,83 @@ nativeDescribe.sequential(
           await expectFinanceReview();
         }
       );
+
+      // The same decision on the provider's verified refund events.
+      it.each([
+        {
+          case: "a refund.updated success after its payer's lost close",
+          event: "refund.updated",
+          status: "succeeded",
+          dispute: true,
+        },
+        {
+          case: "a refund.created pending refund after its payer's lost close",
+          event: "refund.created",
+          status: "pending",
+          dispute: true,
+        },
+        {
+          case: "a refund.updated success with no dispute (control)",
+          event: "refund.updated",
+          status: "succeeded",
+          dispute: false,
+        },
+      ])(
+        "N3 webhook: $case for a share sent before",
+        async ({ event, status, dispute }) => {
+          await splitFunding();
+          await reserveSplitCancellation();
+          lostResponse();
+          await resumeA(customer);
+          if (dispute) {
+            await withdraw(payerA);
+            await close("lost", payerA);
+          }
+          provider.byId[`re_${payerA.payment_intent}`].status = status;
+          await refundEvent(event, "evt_native_s08_refund_a_first");
+          expect(provider.create).toHaveBeenCalledTimes(1);
+          if (dispute) return expectFinanceReview(status);
+          const [a] = await splitItems();
+          expect(a).toMatchObject({
+            status: "succeeded",
+            errorCode: null,
+            refundId: `re_${payerA.payment_intent}`,
+            providerStatus: "succeeded",
+          });
+          expect(await receiptA()).toBe(a.refundAmount);
+          expect(await refundLedger()).toEqual([
+            expect.objectContaining({ paymentIntentId: payerA.payment_intent }),
+          ]);
+          expect(await reviewEvents()).toEqual([]);
+        }
+      );
+
+      it("N3 webhook: a refund event committed before the owner's in-flight call settles, after the payer's lost close, leaves the share in review", async () => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        distinctRefunds("succeeded");
+        const create = provider.create;
+        // The dispute is lost while the owner's call reads the provider list.
+        provider.beforeList = async () => {
+          provider.beforeList = async () => undefined;
+          await withdraw(payerA);
+          await close("lost", payerA);
+        };
+        // The provider's refund.created event is processed before the
+        // owner's call returns to settle.
+        provider.create = vi.fn(async (...args: unknown[]) => {
+          const refund = await create(...args);
+          await refundEvent(
+            "refund.created",
+            `evt_created_${refund.id}`,
+            refund
+          );
+          return refund;
+        });
+        await resumeA(customer);
+        expect(provider.create).toHaveBeenCalledTimes(1);
+        await expectFinanceReview();
+      });
 
       it("a new split cancellation is refused after one payer's lost dispute", async () => {
         await splitFunding();
