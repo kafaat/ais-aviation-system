@@ -1,9 +1,12 @@
 """Exercise the auth HTTP contract with the real ASGI stack and isolated SQLite."""
 
+import inspect
 import os
 import unittest
 from unittest.mock import patch
 
+import anyio.to_thread
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -216,6 +219,26 @@ class AuthHttpContractTest(unittest.TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json(), {"detail": "Database unavailable"})
         self.assertNotIn("synthetic-private-database-error", response.text)
+
+    def test_liveness_route_uses_an_async_endpoint(self):
+        routes = [
+            route
+            for route in auth.app.routes
+            if isinstance(route, APIRoute)
+            and route.path == "/auth/live"
+            and "GET" in route.methods
+        ]
+        self.assertEqual(len(routes), 1)
+        self.assertTrue(inspect.iscoroutinefunction(routes[0].endpoint))
+
+    def test_liveness_request_does_not_use_anyio_worker_dispatch(self):
+        with patch.object(
+            anyio.to_thread, "run_sync", wraps=anyio.to_thread.run_sync
+        ) as worker_dispatch:
+            response = self.client.get("/auth/live")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"alive": True})
+        worker_dispatch.assert_not_called()
 
     def test_liveness_remains_available_when_database_readiness_fails(self):
         class UnavailableDatabase:
