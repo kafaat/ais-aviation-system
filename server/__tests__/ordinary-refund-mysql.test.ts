@@ -26,15 +26,36 @@ const provider = vi.hoisted(() => ({
   db: null as any,
   refund: null as any,
   create: vi.fn(),
+  // A transport failure before the provider saw the request.
+  fail: false,
+  // Runs after each assertTenantOperational call that passed.
+  afterTenantCheck: (async () => undefined) as () => Promise<unknown>,
+  // Provider history reads, by payment intent.
+  listed: [] as string[],
 }));
 vi.mock("../db", () => ({ getDb: () => provider.db }));
+// Pass-through, with a hook to land a suspension right after a check passed.
+vi.mock("../services/tenant.service", async importOriginal => {
+  const actual =
+    await importOriginal<typeof import("../services/tenant.service")>();
+  return {
+    ...actual,
+    assertTenantOperational: async (
+      ...args: Parameters<typeof actual.assertTenantOperational>
+    ) => {
+      await actual.assertTenantOperational(...args);
+      await provider.afterTenantCheck();
+    },
+  };
+});
 vi.mock("../stripe", () => ({
   stripe: {
     refunds: {
       create: provider.create,
       retrieve: async () => provider.refund,
-      list: () => ({
+      list: ({ payment_intent }: { payment_intent: string }) => ({
         async *[Symbol.asyncIterator]() {
+          provider.listed.push(payment_intent);
           if (provider.refund) yield provider.refund;
         },
       }),
@@ -58,6 +79,11 @@ import {
   getZeroCancellationReceipt,
 } from "../services/zero-refund-cancellation.service";
 import { processPendingOrdinaryRefunds } from "../services/ordinary-refund.service";
+import {
+  getSplitRefundCancellation,
+  reserveSplitRefundCancellation,
+  resumeSplitRefundCancellation,
+} from "../services/split-refund.service";
 
 const nativeDescribe =
   process.env.AIS_DISPOSABLE_DATABASE === "true" &&
@@ -82,9 +108,13 @@ nativeDescribe.sequential(
       await fixture.seed();
       provider.db = fixture.db;
       provider.refund = null;
+      provider.fail = false;
+      provider.afterTenantCheck = async () => undefined;
+      provider.listed = [];
       provider.create
         .mockReset()
         .mockImplementation(async (request: Stripe.RefundCreateParams) => {
+          if (provider.fail) throw new Error("socket hang up");
           provider.refund = {
             id: "re_native_cancellation",
             object: "refund",
@@ -255,6 +285,286 @@ nativeDescribe.sequential(
           .completedAt
       ).toBeInstanceOf(Date);
       expect(provider.create).toHaveBeenCalledTimes(1);
+    }, 60000);
+
+    // Owner decision: a personal account (no airline) cancels and refunds its
+    // own booking on any airline; a purchaser moved to another airline does not.
+    it("lets a personal-account owner self-refund an airline booking to its original intent", async () => {
+      await fixture.db.insert(schema.tenants).values({
+        id: 4,
+        slug: "native-refund-other-tenant",
+        name: "Native refund other tenant",
+        status: "active",
+      });
+      const readOwner = async () =>
+        (
+          await fixture.db
+            .select()
+            .from(schema.users)
+            .where(eq(schema.users.id, 9))
+        )[0];
+      const quote = await getCancellationQuote(71);
+      expect(quote.refundAmount).toBeGreaterThan(0);
+      const command = { bookingId: 71, userId: 9, quoteHash: quote.quoteHash };
+
+      await fixture.db
+        .update(schema.users)
+        .set({ tenantId: 4 })
+        .where(eq(schema.users.id, 9));
+      const before = await fixture.financialSnapshot();
+      await expect(
+        createRefund(command, await readOwner())
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      expect(await fixture.financialSnapshot()).toEqual(before);
+      expect(provider.create).not.toHaveBeenCalled();
+
+      await fixture.db
+        .update(schema.users)
+        .set({ tenantId: null })
+        .where(eq(schema.users.id, 9));
+      const owner = await readOwner();
+      expect(owner.tenantId).toBeNull();
+      // While the booking's airline is suspended the refund stays with the
+      // platform admin (owner decision); nothing is written.
+      const setAirline = (status: "active" | "suspended") =>
+        fixture.db
+          .update(schema.tenants)
+          .set({ status })
+          .where(eq(schema.tenants.id, 3));
+      await setAirline("suspended");
+      const suspended = await fixture.financialSnapshot();
+      await expect(createRefund(command, owner)).rejects.toMatchObject({
+        code: "FORBIDDEN",
+        message: "Airline tenant is not active",
+      });
+      expect(await fixture.financialSnapshot()).toEqual(suspended);
+      expect(
+        await fixture.db.select().from(schema.ordinaryBookingRefunds)
+      ).toEqual([]);
+      expect(provider.create).not.toHaveBeenCalled();
+      await setAirline("active");
+      expect(await createRefund(command, owner)).toMatchObject({
+        amount: quote.refundAmount,
+        status: "pending",
+      });
+      expect(provider.create).toHaveBeenCalledTimes(1);
+      expect(provider.create.mock.calls[0][0]).toMatchObject({
+        payment_intent: "pi_native_cancellation",
+        amount: quote.refundAmount,
+      });
+      await deliver("refund.updated", {
+        ...provider.refund,
+        status: "succeeded",
+      });
+      await deliver("charge.refunded", {
+        id: "ch_native_cancellation",
+        payment_intent: "pi_native_cancellation",
+        amount: 20000,
+        amount_refunded: quote.refundAmount,
+        currency: "sar",
+      });
+      const state = await fixture.financialSnapshot();
+      expect(state.bookings).toMatchObject([
+        { id: 71, tenantId: 3, status: "cancelled", seatsReserved: false },
+      ]);
+      expect(state.receipts).toMatchObject([
+        {
+          paymentIntentId: "pi_native_cancellation",
+          refundedAmount: quote.refundAmount,
+        },
+      ]);
+      expect(
+        await fixture.db.select().from(schema.ordinaryBookingRefunds)
+      ).toMatchObject([
+        { bookingId: 71, actorId: 9, amount: quote.refundAmount },
+      ]);
+    }, 60000);
+
+    // Review N1: resuming a saved multi-intent cancellation re-checks the
+    // airline under the booking lock before any provider call.
+    it("refuses a personal owner's multi-intent resume when the airline is suspended right after the preflight", async () => {
+      await fixture.db
+        .update(schema.users)
+        .set({ tenantId: null })
+        .where(eq(schema.users.id, 9));
+      const [owner] = await fixture.db
+        .select()
+        .from(schema.users)
+        .where(eq(schema.users.id, 9));
+      await fixture.db.insert(schema.paymentReceipts).values({
+        paymentIntentId: "pi_native_upgrade",
+        bookingId: 71,
+        targetId: 1,
+        userId: 9,
+        kind: "modification",
+        amount: 2000,
+        refundedAmount: 0,
+        currency: "SAR",
+        settlementStatus: "applied",
+      });
+      // Accepted while the airline is active; every first send fails in transport.
+      provider.fail = true;
+      await expect(
+        createRefund({ bookingId: 71, userId: 9 }, owner)
+      ).rejects.toBeTruthy();
+      provider.fail = false;
+      const readParts = () =>
+        fixture.db
+          .select()
+          .from(schema.ordinaryBookingRefundParts)
+          .orderBy(schema.ordinaryBookingRefundParts.sequence);
+      const parts = await readParts();
+      expect(parts.map(p => p.paymentIntentId)).toEqual([
+        "pi_native_upgrade",
+        "pi_native_cancellation",
+      ]);
+      provider.create.mockClear();
+      provider.afterTenantCheck = async () => {
+        provider.afterTenantCheck = async () => undefined;
+        await fixture.db
+          .update(schema.tenants)
+          .set({ status: "suspended" })
+          .where(eq(schema.tenants.id, 3));
+      };
+      const before = await fixture.financialSnapshot();
+      await expect(
+        createRefund({ bookingId: 71, userId: 9 }, owner)
+      ).rejects.toMatchObject({
+        code: "FORBIDDEN",
+        message: "Airline tenant is not active",
+      });
+      expect(provider.create).not.toHaveBeenCalled();
+      expect(await fixture.financialSnapshot()).toEqual(before);
+      expect(await readParts()).toEqual(parts);
+      const [airline] = await fixture.db
+        .select()
+        .from(schema.tenants)
+        .where(eq(schema.tenants.id, 3));
+      expect(airline.status).toBe("suspended");
+    }, 60000);
+
+    // Lab receipt ais440-v1, case F2: a split share flagged for review with an
+    // unknown provider outcome is resolved only by an admin. Owners, personal
+    // or airline, are refused before any provider call.
+    it("refuses an owner's resume of a review-flagged split share; an admin resolves it", async () => {
+      await fixture.db
+        .update(schema.bookings)
+        .set({ stripePaymentIntentId: null })
+        .where(eq(schema.bookings.id, 71));
+      await fixture.db
+        .delete(schema.paymentReceipts)
+        .where(
+          eq(schema.paymentReceipts.paymentIntentId, "pi_native_cancellation")
+        );
+      await fixture.db
+        .update(schema.seatInventory)
+        .set({
+          status: "occupied",
+          checkInNonce: null,
+          boardingPassIssued: false,
+        })
+        .where(eq(schema.seatInventory.bookingId, 71));
+      for (const [index, payer] of ["a", "b"].entries()) {
+        await fixture.db.insert(schema.paymentSplits).values({
+          id: 501 + index,
+          bookingId: 71,
+          payerEmail: `payer-${payer}@example.test`,
+          payerName: `Payer ${payer}`,
+          amount: 10000,
+          percentage: "50.00",
+          status: "paid",
+          stripePaymentIntentId: `pi_native_split_${payer}`,
+          paymentToken: `native-f2-share-${payer}`,
+          expiresAt: new Date("2030-06-09T00:00:00Z"),
+        });
+        await fixture.db.insert(schema.paymentReceipts).values({
+          paymentIntentId: `pi_native_split_${payer}`,
+          bookingId: 71,
+          targetId: 501 + index,
+          userId: 9,
+          kind: "split_payment",
+          amount: 10000,
+          refundedAmount: 0,
+          currency: "SAR",
+          settlementStatus: "applied",
+        });
+      }
+      const readOwner = async () =>
+        (
+          await fixture.db
+            .select()
+            .from(schema.users)
+            .where(eq(schema.users.id, 9))
+        )[0];
+      await fixture.db
+        .update(schema.users)
+        .set({ tenantId: null })
+        .where(eq(schema.users.id, 9));
+      const personal = await readOwner();
+      const quote = (await getSplitRefundCancellation(71, personal)).quote!;
+      await reserveSplitRefundCancellation(
+        {
+          bookingId: 71,
+          quoteHash: quote.quoteHash,
+          reason: "requested_by_customer",
+        },
+        personal
+      );
+      const readShare = async () =>
+        (
+          await fixture.db
+            .select()
+            .from(schema.bookingRefundItems)
+            .where(eq(schema.bookingRefundItems.splitId, 501))
+        )[0];
+      const share = await readShare();
+      await fixture.db
+        .update(schema.bookingRefundItems)
+        .set({
+          status: "review_required",
+          errorCode: "unknown_provider_outcome",
+          requestedAt: new Date(),
+        })
+        .where(eq(schema.bookingRefundItems.id, share.id));
+      // The provider holds the share's refund: resolving it is the admin push.
+      provider.refund = {
+        id: "re_native_flagged",
+        object: "refund",
+        status: "succeeded",
+        amount: share.refundAmount,
+        currency: "sar",
+        payment_intent: share.paymentIntentId,
+        charge: "ch_native_flagged",
+        metadata: JSON.parse(share.requestPayload).metadata,
+      };
+      const flagged = await readShare();
+      await fixture.db
+        .update(schema.users)
+        .set({ tenantId: 3 })
+        .where(eq(schema.users.id, 9));
+      const airline = await readOwner();
+      for (const owner of [personal, airline])
+        await expect(
+          resumeSplitRefundCancellation({ bookingId: 71, splitId: 501 }, owner)
+        ).rejects.toMatchObject({
+          code: "PRECONDITION_FAILED",
+          message:
+            "Cancellation refund is awaiting admin review; it cannot be resumed here",
+        });
+      expect(provider.listed).toEqual([]);
+      expect(provider.create).not.toHaveBeenCalled();
+      expect(await readShare()).toEqual(flagged);
+
+      await resumeSplitRefundCancellation(
+        { bookingId: 71, splitId: 501 },
+        { id: 2, role: "admin" }
+      );
+      expect(provider.listed).toEqual([share.paymentIntentId]);
+      expect(provider.create).not.toHaveBeenCalled();
+      expect(await readShare()).toMatchObject({
+        status: "succeeded",
+        refundId: "re_native_flagged",
+      });
     }, 60000);
 
     it("retains failed refunds as terminal evidence without releasing carriage", async () => {
