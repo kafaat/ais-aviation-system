@@ -14,6 +14,7 @@ import { and, eq, isNotNull } from "drizzle-orm";
 import { quoteCancellationPolicy } from "./cancellation-policy.service";
 import { assertZeroCancellationAllowed } from "./zero-refund-cancellation.service";
 import {
+  assertOwnerMayResumeCancellation,
   getOrdinaryRefundCancellation,
   getRefundParts,
   processPartitionedRefundCancellation,
@@ -23,6 +24,8 @@ import {
 } from "./ordinary-refund.service";
 import { stripe } from "../stripe";
 import { isAdmin } from "./rbac.service";
+import { purchaserBookingCondition } from "./access-control.service";
+import { assertTenantOperational } from "./tenant.service";
 
 export interface CreateRefundInput {
   bookingId: number;
@@ -38,9 +41,13 @@ export interface RefundActor {
   tenantId?: number | null;
 }
 
-/** Retail refund previews use the same owner and exact tenant scope as the
- * cancellation command. A verified owner may service their null-tenant retail
- * booking; that exception does not grant staff access to unassigned resources. */
+/** Retail refund previews use the purchaser scope of the cancellation commands
+ * (purchaserBookingCondition): the owner within the request tenant, or a
+ * personal account with no tenant on its own booking with any airline (owner
+ * decision). Staff roles get no access to other owners' bookings here; the
+ * platform-admin override is unchanged. A non-admin also needs the booking's
+ * airline to be operational: refunds on a suspended airline's bookings stay
+ * with the platform admin (owner decision). */
 export async function assertRefundBookingOwnership(
   bookingId: number,
   actor: RefundActor & { tenantId: number | null }
@@ -52,17 +59,21 @@ export async function assertRefundBookingOwnership(
       message: "Database not available",
     });
   const [booking] = await database
-    .select({ userId: bookings.userId, tenantId: bookings.tenantId })
+    .select({ id: bookings.id, tenantId: bookings.tenantId })
     .from(bookings)
-    .where(eq(bookings.id, bookingId))
+    .where(
+      and(
+        eq(bookings.id, bookingId),
+        isAdmin(actor.role)
+          ? undefined
+          : purchaserBookingCondition(actor.id, actor.tenantId)
+      )
+    )
     .limit(1);
   if (!booking)
     throw new TRPCError({ code: "NOT_FOUND", message: "Booking not found" });
-  if (
-    !isAdmin(actor.role) &&
-    (booking.userId !== actor.id || booking.tenantId !== actor.tenantId)
-  )
-    throw new TRPCError({ code: "NOT_FOUND", message: "Booking not found" });
+  if (!isAdmin(actor.role))
+    await assertTenantOperational(database, booking.tenantId);
 }
 
 function isActiveRefund(refund: Stripe.Refund): boolean {
@@ -215,10 +226,19 @@ export async function createRefund(
     const database = await getDb();
     if (!database) throw new Error("Database not available");
 
+    // Non-admins act on their own booking within the purchaser scope; an
+    // administrator names the booking owner in input.userId.
     const bookingResult = await database
       .select()
       .from(bookings)
-      .where(eq(bookings.id, input.bookingId))
+      .where(
+        and(
+          eq(bookings.id, input.bookingId),
+          isAdmin(actor.role)
+            ? undefined
+            : purchaserBookingCondition(actor.id, actor.tenantId)
+        )
+      )
       .limit(1);
 
     const booking = bookingResult[0];
@@ -229,17 +249,18 @@ export async function createRefund(
       });
     }
 
-    if (
-      booking.userId !== input.userId ||
-      (!isAdmin(actor.role) &&
-        actor.tenantId !== undefined &&
-        actor.tenantId !== booking.tenantId)
-    ) {
+    if (booking.userId !== input.userId) {
       throw new TRPCError({
         code: "NOT_FOUND",
         message: "Booking not found",
       });
     }
+    // Self-service refunds need an operational airline, before any provider
+    // call. It is repeated under the booking lock: by the reservation for a
+    // new cancellation, and by assertOwnerMayResumeCancellation before a
+    // saved one (single- or multi-intent) is resumed.
+    if (!isAdmin(actor.role))
+      await assertTenantOperational(database, booking.tenantId);
 
     if (!["paid", "refunded"].includes(booking.paymentStatus)) {
       throw new TRPCError({
@@ -280,6 +301,8 @@ export async function createRefund(
       database,
       booking.id
     );
+    if (savedCancellation && !isAdmin(actor.role))
+      await assertOwnerMayResumeCancellation(database, booking.id);
     const savedParts = savedCancellation
       ? await getRefundParts(database, booking.id)
       : [];
@@ -594,7 +617,13 @@ async function partitionedRefundResult(booking: {
   };
 }
 
-export async function getRefundDetails(refundId: string, actor: RefundActor) {
+/** Non-admin reads use the purchaser scope of the other purchaser reads: the
+ * booking owner within the request tenant, or any airline for a personal
+ * account with no tenant. Anything else is answered as a missing refund. */
+export async function getRefundDetails(
+  refundId: string,
+  actor: RefundActor & { tenantId: number | null }
+) {
   try {
     const refund = await stripe.refunds.retrieve(refundId);
 
@@ -629,7 +658,7 @@ export async function getRefundDetails(refundId: string, actor: RefundActor) {
             receipt?.bookingId
               ? eq(bookings.id, receipt.bookingId)
               : eq(bookings.stripePaymentIntentId, paymentIntentId),
-            eq(bookings.userId, actor.id)
+            purchaserBookingCondition(actor.id, actor.tenantId)
           )
         )
         .limit(1);

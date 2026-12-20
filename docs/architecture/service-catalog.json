@@ -40,12 +40,15 @@
         "server/services/order-servicing.service.ts",
         "server/services/payment-history.service.ts",
         "server/services/rebooking.service.ts",
+        "server/services/refunds.service.ts",
         "server/services/reviews.service.ts",
         "server/services/seat-map.service.ts",
         "server/services/smart-suggestions.service.ts",
         "server/services/special-services.service.ts",
+        "server/services/split-refund.service.ts",
         "server/services/ticket-documents.service.ts",
-        "server/services/travel-scenarios.service.ts"
+        "server/services/travel-scenarios.service.ts",
+        "server/services/zero-refund-cancellation.service.ts"
       ],
       "dependencies": [
         "drizzle/schema.ts",
@@ -5167,6 +5170,7 @@
         "server/services/payment-dispute.service.ts",
         "server/services/payment-settlement.service.ts",
         "server/services/rbac.service.ts",
+        "server/services/tenant.service.ts",
         "server/services/ticket-coupons.service.ts",
         "server/stripe.ts"
       ],
@@ -6562,11 +6566,13 @@
       "dependencies": [
         "drizzle/schema.ts",
         "server/db.ts",
+        "server/services/access-control.service.ts",
         "server/services/booking-settlement.service.ts",
         "server/services/cancellation-policy.service.ts",
         "server/services/order-refunds.service.ts",
         "server/services/ordinary-refund.service.ts",
         "server/services/rbac.service.ts",
+        "server/services/tenant.service.ts",
         "server/services/ticket-coupons.service.ts",
         "server/services/zero-refund-cancellation.service.ts",
         "server/stripe.ts"
@@ -7203,6 +7209,7 @@
       "dependencies": [
         "drizzle/schema.ts",
         "server/db.ts",
+        "server/services/access-control.service.ts",
         "server/services/booking-settlement.service.ts",
         "server/services/cancellation-policy.service.ts",
         "server/services/idempotency-v2.service.ts",
@@ -7211,6 +7218,7 @@
         "server/services/payment-dispute.service.ts",
         "server/services/payment-settlement.service.ts",
         "server/services/rbac.service.ts",
+        "server/services/tenant.service.ts",
         "server/services/ticket-coupons.service.ts",
         "server/services/zero-refund-cancellation.service.ts",
         "server/stripe.ts"
@@ -7575,14 +7583,18 @@
         "server/services/ndc.service.ts",
         "server/services/operational-events.service.ts",
         "server/services/order-servicing.service.ts",
+        "server/services/ordinary-refund.service.ts",
         "server/services/payment-settlement.service.ts",
         "server/services/pricing-approval.service.ts",
+        "server/services/refunds.service.ts",
         "server/services/split-checkout.service.ts",
         "server/services/split-payment.service.ts",
+        "server/services/split-refund.service.ts",
         "server/services/standard-report-schedules.service.ts",
         "server/services/supplier-finance.service.ts",
         "server/services/travel-agent.service.ts",
-        "server/services/wallet.service.ts"
+        "server/services/wallet.service.ts",
+        "server/services/zero-refund-cancellation.service.ts"
       ],
       "dependencies": [
         "drizzle/schema.ts",
@@ -8129,11 +8141,13 @@
       "dependencies": [
         "drizzle/schema.ts",
         "server/db.ts",
+        "server/services/access-control.service.ts",
         "server/services/booking-settlement.service.ts",
         "server/services/cancellation-policy.service.ts",
         "server/services/order-refunds.service.ts",
         "server/services/outbox.service.ts",
         "server/services/rbac.service.ts",
+        "server/services/tenant.service.ts",
         "server/services/ticket-coupons.service.ts"
       ],
       "tableExpressions": {

@@ -24,6 +24,8 @@ import { assertNoOrderRefundPending } from "./order-refunds.service";
 import { quoteCancellationPolicy } from "./cancellation-policy.service";
 import { isAdmin } from "./rbac.service";
 import { recordEvent } from "./outbox.service";
+import { purchaserBookingCondition } from "./access-control.service";
+import { assertTenantOperational } from "./tenant.service";
 
 type Actor = { id: number; role: string; tenantId?: number | null };
 const unavailable = (message: string) =>
@@ -65,17 +67,21 @@ async function lockOwnedBooking(
   actor: Actor
 ) {
   if (!actor) throw new TRPCError({ code: "UNAUTHORIZED" });
+  // Purchaser scope: a personal account (no tenant) owns its booking on any
+  // airline; an airline user only within its tenant.
   const [booking] = await tx
     .select()
     .from(bookings)
-    .where(eq(bookings.id, bookingId))
+    .where(
+      and(
+        eq(bookings.id, bookingId),
+        isAdmin(actor.role)
+          ? undefined
+          : purchaserBookingCondition(actor.id, actor.tenantId)
+      )
+    )
     .for("update");
-  if (
-    !booking ||
-    (!isAdmin(actor.role) &&
-      (booking.userId !== actor.id ||
-        (actor.tenantId !== undefined && actor.tenantId !== booking.tenantId)))
-  )
+  if (!booking)
     throw new TRPCError({ code: "NOT_FOUND", message: "Booking not found" });
   return booking;
 }
@@ -225,6 +231,9 @@ export async function cancelBookingWithoutRefund(
   if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
   return db.transaction(async tx => {
     const booking = await lockOwnedBooking(tx, input.bookingId, actor);
+    // Self-service cancellation needs an operational airline (owner decision).
+    if (!isAdmin(actor.role))
+      await assertTenantOperational(tx, booking.tenantId);
     const [previous] = await tx
       .select()
       .from(ordinaryBookingRefunds)

@@ -7,6 +7,7 @@ import {
   DISPUTE_HOLD_ERROR,
   DISPUTE_HOLD_RETRY_MS,
   lostDisputeCover,
+  lostDisputeIds,
   savedRefundDisputeGate,
 } from "./payment-dispute.service";
 import { randomUUID } from "node:crypto";
@@ -36,6 +37,8 @@ import {
 import { settleVerifiedRefund } from "./payment-settlement.service";
 import { recordEvent } from "./outbox.service";
 import { isAdmin } from "./rbac.service";
+import { purchaserBookingCondition } from "./access-control.service";
+import { assertTenantOperational } from "./tenant.service";
 
 type Actor = { id: number; role: string; tenantId?: number | null };
 type Booking = typeof bookings.$inferSelect;
@@ -48,19 +51,23 @@ const dbOrThrow = () => {
   if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE" });
   return db;
 };
+/** Without an actor (worker, webhook) the booking is locked unscoped. A
+ * non-admin actor uses the purchaser scope: a personal account (no tenant)
+ * owns its booking on any airline; an airline user only within its tenant. */
 async function lockBooking(tx: SettlementTx, bookingId: number, actor?: Actor) {
   const [booking] = await tx
     .select()
     .from(bookings)
-    .where(eq(bookings.id, bookingId))
+    .where(
+      and(
+        eq(bookings.id, bookingId),
+        actor && !isAdmin(actor.role)
+          ? purchaserBookingCondition(actor.id, actor.tenantId)
+          : undefined
+      )
+    )
     .for("update");
-  if (
-    !booking ||
-    (actor &&
-      !isAdmin(actor.role) &&
-      (actor.id !== booking.userId ||
-        (actor.tenantId !== undefined && actor.tenantId !== booking.tenantId)))
-  )
+  if (!booking)
     throw new TRPCError({ code: "NOT_FOUND", message: "Booking not found" });
   return booking;
 }
@@ -364,6 +371,9 @@ export async function reserveSplitRefundCancellation(
     throw new TRPCError({ code: "BAD_REQUEST" });
   return await dbOrThrow().transaction(async tx => {
     const booking = await lockBooking(tx, input.bookingId, actor);
+    // Self-service cancellation needs an operational airline (owner decision).
+    if (!isAdmin(actor.role))
+      await assertTenantOperational(tx, booking.tenantId);
     const previous = await lockPlan(tx, booking.id);
     if (previous) {
       if (previous.refundAmount === 0 && input.confirmNoRefund !== true)
@@ -525,6 +535,41 @@ async function requireReview(
   });
   await updatePlanStatus(tx, booking);
 }
+/** Owner decision ("surface it to finance"): a provider refund of a share
+ * whose payer has lost a dispute on the same collection is reviewed by finance,
+ * never settled as an ordinary refund; the customer may be repaid twice. */
+export const REFUND_AFTER_LOST_DISPUTE = "refund_after_lost_dispute";
+/** Applies that decision on every settlement path: the provider's response or
+ * history (processItem) and its verified refund events. A refund that can
+ * still pay the payer (not failed or canceled) of a share not yet settled is
+ * kept on the share and sent to finance review when a dispute on the share's
+ * collection is lost, also while another dispute still has funds withdrawn.
+ * Returns whether it did. The caller holds the booking lock and has matched
+ * the refund to the share. */
+async function reviewRefundAfterLostDispute(
+  tx: SettlementTx,
+  booking: Booking,
+  item: Item,
+  refund: Stripe.Refund
+) {
+  const unsettled =
+    ["queued", "requesting", "pending"].includes(item.status) ||
+    (item.status === "review_required" &&
+      item.errorCode === "unknown_provider_outcome");
+  if (
+    !unsettled ||
+    refund.status === "failed" ||
+    refund.status === "canceled" ||
+    !(await lostDisputeIds(tx, booking.id, item.paymentIntentId)).length
+  )
+    return false;
+  await tx
+    .update(bookingRefundItems)
+    .set({ refundId: refund.id, providerStatus: refund.status })
+    .where(eq(bookingRefundItems.id, item.id));
+  await requireReview(tx, booking, item, REFUND_AFTER_LOST_DISPUTE);
+  return true;
+}
 const reference = (value: string | { id: string } | null) =>
   typeof value === "string" ? value : value?.id;
 function requestForItem(item: Item): Stripe.RefundCreateParams {
@@ -603,6 +648,10 @@ export async function recordVerifiedSplitRefund(
       await requireReview(tx, booking, item, "provider_reversed_refund");
     return true;
   }
+  // A refund that can still pay out, reported after the payer's lost dispute,
+  // is never recorded as an ordinary refund (see reviewRefundAfterLostDispute).
+  if (await reviewRefundAfterLostDispute(tx, booking, item, refund))
+    return true;
   const status = failed
     ? "failed"
     : refund.status === "succeeded"
@@ -664,15 +713,34 @@ export async function recordVerifiedSplitRefund(
 async function processItem(bookingId: number, splitId: number, actor?: Actor) {
   const db = dbOrThrow();
   // A share that may already have reached the provider is never reissued after
-  // a lost dispute: it is reconciled from provider history or reviewed.
+  // a lost dispute: it is looked up in provider history and reviewed, either
+  // as unknown or, when a refund is found, by finance (see settlement below).
   let noNewRefund = false;
   const item = await db.transaction(async tx => {
     const booking = await lockBooking(tx, bookingId, actor);
+    // An owner's resume needs an operational airline; the worker (no actor)
+    // keeps completing shares reserved before a suspension.
+    if (actor && !isAdmin(actor.role))
+      await assertTenantOperational(tx, booking.tenantId);
     if (!(await lockPlan(tx, bookingId)))
       throw unavailable("Cancellation plan not found");
-    const item = (await lockItems(tx, bookingId)).find(
-      i => i.splitId === splitId
-    );
+    const items = await lockItems(tx, bookingId);
+    // Owner decision: resolving or pushing a share flagged for review, or
+    // whose provider outcome is unknown, is the admin's action; an owner
+    // waits, as the worker leaves it. Checked before any provider call.
+    if (
+      actor &&
+      !isAdmin(actor.role) &&
+      items.some(
+        i =>
+          i.status === "review_required" ||
+          i.errorCode === "unknown_provider_outcome"
+      )
+    )
+      throw unavailable(
+        "Cancellation refund is awaiting admin review; it cannot be resumed here"
+      );
+    const item = items.find(i => i.splitId === splitId);
     if (!item)
       throw new TRPCError({
         code: "NOT_FOUND",
@@ -699,7 +767,8 @@ async function processItem(bookingId: number, splitId: number, actor?: Actor) {
       return null;
     // A share reserved before a dispute withdrew the funds waits, queued and
     // retryable, while the dispute holds them. An existing provider refund
-    // still reconciles. After a lost dispute on this payer's collection the
+    // still reconciles, unless a dispute on its collection is lost (see
+    // settlement below). After a lost dispute on this payer's collection the
     // bank has returned the money: a share it covers is closed with no
     // provider refund; the other payers' shares proceed.
     let gate = item.refundId
@@ -834,15 +903,32 @@ async function processItem(bookingId: number, splitId: number, actor?: Actor) {
         await requireReview(tx, booking, current, "provider_refund_conflict");
         return;
       }
+      // Owner decision (N3): rechecked here under the booking lock, as the
+      // dispute may have been lost while this call was with the provider.
+      // Before the V4 rule below, so a flagged share gets the finance code.
+      if (await reviewRefundAfterLostDispute(tx, booking, current, verified))
+        return;
       // A previously unknown result may now be safely recovered from Stripe.
       if (
         current.status === "review_required" &&
         current.errorCode === "unknown_provider_outcome"
-      )
+      ) {
+        // Owner decision (V4): a flag that committed while a non-admin's
+        // resume was in flight stays with the admin, as the check before the
+        // provider call already requires. The refund is kept, so the admin's
+        // resume retrieves that same verified refund by its id.
+        if (actor && !isAdmin(actor.role)) {
+          await tx
+            .update(bookingRefundItems)
+            .set({ refundId: verified.id, providerStatus: verified.status })
+            .where(eq(bookingRefundItems.id, item.id));
+          return;
+        }
         await tx
           .update(bookingRefundItems)
           .set({ status: "requesting", errorCode: null })
           .where(eq(bookingRefundItems.id, item.id));
+      }
       await recordVerifiedSplitRefund(
         tx,
         verified,
