@@ -214,8 +214,6 @@ describe("provider dispute evidence", () => {
     expect(fixture.lockedTables).toEqual([
       "bookings",
       "payment_receipts",
-      "financial_ledger", // Event deduplication under the owner locks.
-      // Current shared read of dispute evidence for late-loss refund review.
       "financial_ledger",
     ]);
     expect(fixture.rows("payment_history")[0].amount).toBe(2500);
