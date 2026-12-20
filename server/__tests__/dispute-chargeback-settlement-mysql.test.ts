@@ -1330,6 +1330,71 @@ nativeDescribe.sequential(
         expect(await reviewEvents()).toHaveLength(1);
       });
 
+      // Only a share refunded through the provider can overlap a lost dispute.
+      // A share the chargeback itself settled carries no refund id.
+      it("R5: a share settled by its payer's chargeback is not reviewed by later dispute events", async () => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        await withdraw(payerA);
+        await close("lost", payerA, "evt_r5_cb_lost");
+        distinctRefunds("succeeded");
+        later(61);
+        await processPendingSplitRefunds();
+        const settled = {
+          status: "succeeded",
+          errorCode: "settled_by_chargeback",
+          refundId: null,
+        };
+        expect((await splitItems())[0]).toMatchObject(settled);
+        const ledgerBefore = await refundLedger();
+        await close("lost", payerA, "evt_r5_cb_lost_again");
+        await deliver(
+          "charge.dispute.updated",
+          { ...payerA, status: "lost" },
+          "evt_r5_cb_updated"
+        );
+        await close(
+          "lost",
+          { ...payerA, id: "dp_r5_cb_second" },
+          "evt_r5_cb_second"
+        );
+        expect((await splitItems())[0]).toMatchObject(settled);
+        expect(await reviewEvents()).toEqual([]);
+        expect(await refundLedger()).toEqual(ledgerBefore);
+      });
+
+      // Only a lost dispute sends a settled share to finance; every other
+      // dispute event on the payer's collection leaves it settled.
+      it("R5: a settled share is not reviewed when its payer's dispute is withdrawn, reinstated and won", async () => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        lostResponse();
+        await resumeA(customer);
+        await refundEvent("refund.updated", "evt_r5_won_settled");
+        const [settled] = await splitItems();
+        expect(settled.status).toBe("succeeded");
+        const ledgerBefore = await refundLedger();
+        await deliver(
+          "charge.dispute.created",
+          { ...payerA, status: "needs_response" },
+          "evt_r5_won_created"
+        );
+        await withdraw(payerA, "evt_r5_won_withdrawn");
+        await deliver(
+          "charge.dispute.funds_reinstated",
+          { ...payerA, status: "won" },
+          "evt_r5_won_reinstated"
+        );
+        await close("won", payerA, "evt_r5_won_closed");
+        expect((await splitItems())[0]).toMatchObject({
+          status: "succeeded",
+          errorCode: null,
+          refundId: settled.refundId,
+        });
+        expect(await reviewEvents()).toEqual([]);
+        expect(await refundLedger()).toEqual(ledgerBefore);
+      });
+
       it.each(
         ["webhook", "admin"].flatMap(path =>
           ["succeeded", "failed", "canceled", "requires_action"].map(
