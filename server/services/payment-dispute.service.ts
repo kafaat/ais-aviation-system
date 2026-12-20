@@ -353,6 +353,17 @@ export async function savedRefundDisputeGate(
   return { state: "clear" };
 }
 
+/** The lost disputes on this collection whose amount the bank has returned,
+ * also while another dispute on the booking still has funds withdrawn (when
+ * savedRefundDisputeGate reports "held"). The caller holds the booking lock. */
+export async function lostDisputeIds(
+  tx: SettlementTx,
+  bookingId: number,
+  paymentIntentId: string
+) {
+  return (await refundHolds(tx, bookingId, [paymentIntentId])).lost;
+}
+
 /** Saved refund commands that a lost dispute settles are closed with this
  * code and no provider refund; a part the chargeback does not cover is sent
  * to the provider. No ledger row is written for the settled part: the
