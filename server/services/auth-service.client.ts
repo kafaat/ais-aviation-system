@@ -251,12 +251,19 @@ class AuthServiceClient {
   /**
    * Check if the auth service is healthy
    */
-  async isHealthy(): Promise<boolean> {
+  async isHealthy(timeoutMs = 5000): Promise<boolean> {
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const { data } = await this.client.get("/auth/health");
+      const { data } = await this.client.get("/auth/health", {
+        timeout: timeoutMs,
+        signal: controller.signal,
+      });
       return data?.status === "healthy";
     } catch {
       return false;
+    } finally {
+      clearTimeout(deadline);
     }
   }
 }

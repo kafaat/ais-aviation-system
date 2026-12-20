@@ -276,6 +276,40 @@ describe("password verification through the real local HTTP client", () => {
     expect(getCircuitBreakerStatus()["auth-service"].state).toBe("CLOSED");
   });
 
+  it("bounds a health probe independently of the login timeout", async () => {
+    const { authServiceClient } =
+      await import("../services/auth-service.client");
+    respond = () => {}; // Local fixture deliberately leaves the response open.
+    const started = Date.now();
+    await expect(authServiceClient.isHealthy(50)).resolves.toBe(false);
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+
+  it("keeps the health deadline active after response headers", async () => {
+    const { authServiceClient } =
+      await import("../services/auth-service.client");
+    respond = (_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.write('{"status":');
+      // A finite ordinary chunked response keeps transferring data while the
+      // overall health budget expires. Socket inactivity alone is insufficient.
+      const chunks = ['"', "he", "al", "th", "y", '"}'];
+      const timers = chunks.map((chunk, index) =>
+        setTimeout(
+          () => {
+            if (index === chunks.length - 1) response.end(chunk);
+            else response.write(chunk);
+          },
+          (index + 1) * 50
+        )
+      );
+      response.once("close", () => timers.forEach(clearTimeout));
+    };
+    const started = Date.now();
+    await expect(authServiceClient.isHealthy(150)).resolves.toBe(false);
+    expect(Date.now() - started).toBeLessThan(750);
+  });
+
   it("requires the actual healthy status and handles health transport failure", async () => {
     const { authServiceClient } =
       await import("../services/auth-service.client");
