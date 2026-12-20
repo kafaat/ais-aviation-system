@@ -13,10 +13,14 @@ vi.mock("./auth-service.client", () => ({
   authServiceClient: { isHealthy: state.auth },
 }));
 vi.mock("../_core/logger", () => ({ logger: { warn: state.warn } }));
-import { isReady, isAlive, performHealthChecks } from "./health.service";
+let { isReady, isAlive, performHealthChecks, checkAuth } =
+  await import("./health.service");
 import { responseContracts } from "../contracts/health";
 
-beforeEach(() => {
+beforeEach(async () => {
+  vi.resetModules();
+  ({ isReady, isAlive, performHealthChecks, checkAuth } =
+    await import("./health.service"));
   state.execute.mockReset().mockResolvedValue([]);
   state.cache
     .mockReset()
@@ -26,7 +30,10 @@ beforeEach(() => {
   vi.stubEnv("AIS_PROVIDER_BOUNDARY", "open");
   vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_" + "a".repeat(32));
 });
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 it("starts with a healthy, ready baseline and all four dependencies passing", async () => {
   const health = await performHealthChecks();
@@ -97,21 +104,21 @@ it("reports working memory fallback as degraded without removing the API from se
 });
 
 it.each([false, "transport-error"])(
-  "does not report ready when auth is unavailable: %s",
+  "keeps API ready with degraded detail when only auth is unavailable: %s",
   async failure => {
     if (failure === false) state.auth.mockResolvedValue(false);
     else
       state.auth.mockRejectedValue(new Error("private-auth-transport-details"));
     const health = await performHealthChecks();
-    expect(health.status).toBe("unhealthy");
+    expect(health.status).toBe("degraded");
     expect(health.checks.auth).toMatchObject({
-      status: "fail",
+      status: "degraded",
       error: "AUTH_SERVICE_UNAVAILABLE",
     });
     expect(responseContracts.check.parse(health).checks.auth.status).toBe(
-      "fail"
+      "degraded"
     );
-    expect(await isReady()).toBe(false);
+    expect(await isReady()).toBe(true);
     expect(state.auth).toHaveBeenCalledWith(1500);
     expect(JSON.stringify(health)).not.toContain(
       "private-auth-transport-details"
@@ -135,4 +142,75 @@ it("keeps liveness process-only even when dependencies fail", () => {
   expect(state.execute).not.toHaveBeenCalled();
   expect(state.auth).not.toHaveBeenCalled();
   expect(state.cache).not.toHaveBeenCalled();
+});
+
+it("caches healthy and degraded auth samples for two seconds then observes recovery", async () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(10_000);
+  expect((await checkAuth()).status).toBe("pass");
+  state.auth.mockResolvedValue(false);
+  clock.mockReturnValue(11_999);
+  expect((await checkAuth()).status).toBe("pass");
+  expect(state.auth).toHaveBeenCalledTimes(1);
+  clock.mockReturnValue(12_000);
+  expect((await checkAuth()).status).toBe("degraded");
+  state.auth.mockResolvedValue(true);
+  clock.mockReturnValue(13_999);
+  expect((await checkAuth()).status).toBe("degraded");
+  expect(state.auth).toHaveBeenCalledTimes(2);
+  clock.mockReturnValue(14_000);
+  expect((await checkAuth()).status).toBe("pass");
+  expect(state.auth).toHaveBeenCalledTimes(3);
+});
+
+it("shares one bounded in-flight auth probe and expires from completion", async () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(20_000);
+  let finish!: (value: boolean) => void;
+  state.auth.mockImplementationOnce(
+    () =>
+      new Promise<boolean>(resolve => {
+        finish = resolve;
+      })
+  );
+  const first = checkAuth();
+  const second = checkAuth();
+  const third = checkAuth();
+  expect(state.auth).toHaveBeenCalledTimes(1);
+  expect(state.auth).toHaveBeenCalledWith(1500);
+  clock.mockReturnValue(21_000);
+  finish(false);
+  expect(
+    (await Promise.all([first, second, third])).map(result => result.status)
+  ).toEqual(["degraded", "degraded", "degraded"]);
+  clock.mockReturnValue(22_999);
+  expect((await checkAuth()).status).toBe("degraded");
+  expect(state.auth).toHaveBeenCalledTimes(1);
+  clock.mockReturnValue(23_000);
+  expect((await checkAuth()).status).toBe("pass");
+  expect(state.auth).toHaveBeenCalledTimes(2);
+});
+
+it("caches a transport rejection without leaking details and permits the next sample", async () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(30_000);
+  state.auth.mockRejectedValueOnce(new Error("private-auth-transport-details"));
+  expect(await checkAuth()).toMatchObject({
+    status: "degraded",
+    error: "AUTH_SERVICE_UNAVAILABLE",
+  });
+  expect(await checkAuth()).toMatchObject({
+    status: "degraded",
+    error: "AUTH_SERVICE_UNAVAILABLE",
+  });
+  expect(state.auth).toHaveBeenCalledTimes(1);
+  clock.mockReturnValue(32_000);
+  expect((await checkAuth()).status).toBe("pass");
+  expect(state.auth).toHaveBeenCalledTimes(2);
+});
+
+it("invalidates an auth sample after a backward wall-clock adjustment", async () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(40_000);
+  expect((await checkAuth()).status).toBe("pass");
+  state.auth.mockResolvedValue(false);
+  clock.mockReturnValue(39_000);
+  expect((await checkAuth()).status).toBe("degraded");
+  expect(state.auth).toHaveBeenCalledTimes(2);
 });

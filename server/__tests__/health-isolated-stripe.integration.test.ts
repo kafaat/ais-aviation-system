@@ -72,6 +72,8 @@ let unsafeRedirectRequests = 0;
 const originalHttpRequest = http.request;
 const originalHttpsRequest = https.request;
 const originalFetch = globalThis.fetch;
+const originalDateNow = Date.now.bind(Date);
+let authCacheClockOffset = 0;
 
 function localHost(value: string | null | undefined): boolean {
   return value === "127.0.0.1" || value === "localhost" || value === "[::1]";
@@ -90,6 +92,12 @@ function guardNodeRequest(args: unknown[]) {
 }
 
 beforeEach(() => {
+  // Expire the advisory auth sample between independent HTTP scenarios without
+  // replacing real network timers or elapsed-time measurements.
+  authCacheClockOffset += 10_000;
+  vi.spyOn(Date, "now").mockImplementation(
+    () => originalDateNow() + authCacheClockOffset
+  );
   dependencies.execute.mockReset().mockResolvedValue([]);
   dependencies.authHealth.mockReset().mockResolvedValue(true);
   dependencies.cacheHealth.mockReset().mockResolvedValue({
@@ -456,7 +464,7 @@ describe("isolated Stripe readiness against real local HTTP", () => {
     }
   );
 
-  it("exposes auth failure and cache degradation through the real HTTP health contract", async () => {
+  it("keeps auth-only outages ready and exposes bounded cached degradation through real HTTP", async () => {
     const mock = await serve((_request, response) =>
       json(response, validBalance)
     );
@@ -465,19 +473,26 @@ describe("isolated Stripe readiness against real local HTTP", () => {
     const admin = await serveHealth("admin");
 
     dependencies.authHealth.mockResolvedValue(false);
-    expect((await fetch(anonymous.url + "/api/rest/health/ready")).status).toBe(
-      503
+    const readyDuringAuthOutage = await fetch(
+      anonymous.url + "/api/rest/health/ready"
     );
+    expect(readyDuringAuthOutage.status).toBe(200);
+    expect(await readyDuringAuthOutage.json()).toEqual({ ready: true });
     expect((await fetch(anonymous.url + "/api/rest/health/live")).status).toBe(
       200
     );
     const failed = await (await fetch(admin.url + "/api/rest/health")).json();
     expect(failed).toMatchObject({
-      status: "unhealthy",
-      checks: { auth: { status: "fail" } },
+      status: "degraded",
+      checks: {
+        auth: { status: "degraded", error: "AUTH_SERVICE_UNAVAILABLE" },
+      },
     });
+    expect(dependencies.authHealth).toHaveBeenCalledTimes(1);
+    expect((await fetch(anonymous.url + "/api/rest/health")).status).toBe(401);
 
     dependencies.authHealth.mockResolvedValue(true);
+    authCacheClockOffset += 2000;
     dependencies.cacheHealth.mockResolvedValue({
       status: "degraded",
       redis: { connected: false },

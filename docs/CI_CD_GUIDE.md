@@ -468,6 +468,34 @@ refactor: Improve RBAC middleware
 5. Monitor deployment
 6. Update changelog
 
+## Lessons from CI failures
+
+Every failure that blocked CI is recorded here with its root cause and treatment, so the same class does not come back.
+
+### `main` went red with no change to `main` (4 to 19 December 2026)
+
+From 15 December every open PR failed the same four checks, including a one-line GitHub Action bump, although `main` had not changed since 4 December.
+
+- **Root causes.**
+  - Advisories were published during that period against unchanged dependencies: DOMPurify, cross-spawn and unzipper (high), and later Vite (critical). `pnpm audit --audit-level=high` and Trivy then failed.
+  - CI does not run on `main` by itself, so the first sign was red Dependabot PRs.
+  - `e2e/local-ticket-revalidation.spec.ts` moved a ticket from a flight 42 days out to one 49 days out. When that week crossed a month end, the seasonal multiplier changed the fare and an earlier guard fired.
+- **Treatment.** #438 bumped the dependencies, added the unzipper 0.12.5 override, and kept both fixture dates in one pricing month. The lab receipt is `ais438-v1`.
+- **Rule.** E2E and acceptance fixtures must not depend on where today falls in the month. Use fixed far-future dates in one pricing period, or choose relative dates that always fall in the same pricing period, as #438's fixture now does.
+- **Open proposal.** A scheduled run on `main` would turn `main` red before new advisories block PRs. That is a `.github/**` change, so it needs the owner's approval.
+
+### A Production Gates job cancelled at its 25-minute limit (20 December 2026)
+
+On #440, the MySQL 8.0 "Migration Replay and Live Transaction Acceptance" job was cancelled at its `timeout-minutes: 25`. Two tests in `price-alert-delivery-mysql.test.ts` had failed. One hit a 10-second test timeout, and the next hit a duplicate key left by the first.
+
+- **Root cause.** The job has little headroom.
+  - On `main`, the steps outside the native suite take about 6 minutes (4.5 before it), and the suite itself ("Verify native service boundaries") took 510–857 s across recent 8.0 runs (649 s on `f3fbe9d`).
+  - #440's refund changes slow the refund suites: its MySQL 9.7 job's suite took 654 s, against 449–495 s for `main`'s 9.7 job. Most of that is in refund files #440 did not edit (servicing-refund-resolution about +130 s, refund-upgrade-intents about +125 s); the edited `ordinary-refund-mysql` adds about 30–40 s.
+  - The first 8.0 run was slower again, at 1155 s. Per-file ratios against `main` ranged from 0.5 to 4.1, so the slowdown was not uniform.
+- **Treatment.** One re-run of the failed job. It passed, with the step at 781 s.
+- **Rule.** Before calling a cancelled or timed-out job a runner problem, compare it with `main`'s run of the same job and MySQL version. Say how much suite time the PR itself adds.
+- **Open proposal.** Raise this job's limit or split the suite, so the limit stays well above the suite's time on `main`. That is a `.github/**` change, so it needs the owner's approval.
+
 ## 🆘 Support
 
 For CI/CD issues:

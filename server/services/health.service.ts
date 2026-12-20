@@ -14,7 +14,7 @@ export interface HealthStatus {
     database: CheckResult;
     stripe: CheckResult;
     cache: CacheCheckResult;
-    auth: CheckResult;
+    auth: AuthCheckResult;
   };
 }
 
@@ -23,6 +23,10 @@ export interface CheckResult {
   mode?: "configuration" | "mock";
   responseTime?: number;
   error?: string;
+}
+
+export interface AuthCheckResult extends Omit<CheckResult, "status"> {
+  status: "pass" | "degraded";
 }
 
 export interface CacheCheckResult extends Omit<CheckResult, "status"> {
@@ -190,25 +194,49 @@ export async function checkStripe(): Promise<CheckResult> {
 }
 
 /** Auth readiness is bounded below the gateway probe timeout. A pass proves
- * the auth service's readiness endpoint, not a successful user login. */
+ * the auth service's readiness endpoint, not a successful user login.
+ * This advisory result never changes authorization for an application request. */
 export const AUTH_HEALTH_TIMEOUT_MS = 1500;
+export const AUTH_HEALTH_CACHE_TTL_MS = 2000;
+let authSample: { result: AuthCheckResult; sampledAt: number } | undefined;
+let authProbe: Promise<AuthCheckResult> | undefined;
 
-export async function checkAuth(): Promise<CheckResult> {
+async function sampleAuth(): Promise<AuthCheckResult> {
   const startTime = Date.now();
   try {
     const healthy = await authServiceClient.isHealthy(AUTH_HEALTH_TIMEOUT_MS);
     return {
-      status: healthy ? "pass" : "fail",
+      status: healthy ? "pass" : "degraded",
       responseTime: Date.now() - startTime,
       ...(healthy ? {} : { error: "AUTH_SERVICE_UNAVAILABLE" }),
     };
   } catch {
     return {
-      status: "fail",
+      status: "degraded",
       responseTime: Date.now() - startTime,
       error: "AUTH_SERVICE_UNAVAILABLE",
     };
   }
+}
+
+export async function checkAuth(): Promise<AuthCheckResult> {
+  const age = authSample ? Date.now() - authSample.sampledAt : -1;
+  if (authSample && age >= 0 && age < AUTH_HEALTH_CACHE_TTL_MS) {
+    return { ...authSample.result };
+  }
+  if (!authProbe) {
+    authProbe = sampleAuth()
+      .then(result => {
+        // Both pass and degraded samples expire from completion. Never retain
+        // a rejected promise or extend the TTL on a cache hit.
+        authSample = { result, sampledAt: Date.now() };
+        return result;
+      })
+      .finally(() => {
+        authProbe = undefined;
+      });
+  }
+  return { ...(await authProbe) };
 }
 
 /**
@@ -257,18 +285,19 @@ export async function performHealthChecks(): Promise<HealthStatus> {
 
   // Determine overall health status
   // A working memory cache is degraded but usable. Complete cache failure or
-  // an unavailable critical dependency must not advertise readiness.
+  // an unavailable critical dependency must not advertise readiness. Auth is
+  // advisory: its own protected requests fail normally while other API work
+  // remains reachable during an auth-only outage.
   const criticalHealthy =
     database.status === "pass" &&
     stripe.status === "pass" &&
-    auth.status === "pass" &&
     cache.status !== "fail";
-  const cacheHealthy = cache.status === "pass";
+  const optionalHealthy = cache.status === "pass" && auth.status === "pass";
 
   let status: "healthy" | "unhealthy" | "degraded";
-  if (criticalHealthy && cacheHealthy) {
+  if (criticalHealthy && optionalHealthy) {
     status = "healthy";
-  } else if (criticalHealthy && !cacheHealthy) {
+  } else if (criticalHealthy && !optionalHealthy) {
     status = "degraded";
   } else {
     status = "unhealthy";
