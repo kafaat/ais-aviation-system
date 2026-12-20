@@ -25,6 +25,7 @@ interface FakeMysqlConnection {
   closed: boolean;
   stuck: boolean;
   socketClosed: boolean;
+  queries: string[];
   emit(event: string, ...args: unknown[]): boolean;
   listenerCount(event: string): number;
 }
@@ -60,6 +61,8 @@ const world = vi.hoisted(() => ({
     unboundedStalls: 0,
     // end() calls that can never settle (a timed-out query is still active).
     hangingEnds: 0,
+    // Queries sent on a connection that still holds a timed-out statement.
+    queuedBehindStall: 0,
   },
   redis: {
     instances: [] as FakeRedisClient[],
@@ -95,6 +98,7 @@ vi.mock("mysql2/promise", async () => {
     // socket itself is destroyed.
     stuck = false;
     socketClosed = false;
+    queries: string[] = [];
     connection = {
       stream: {
         destroy: () => {
@@ -113,8 +117,16 @@ vi.mock("mysql2/promise", async () => {
       const sql = typeof input === "string" ? input : input.sql;
       const timeout = typeof input === "string" ? undefined : input.timeout;
       world.mysql.queries.push(sql);
+      this.queries.push(sql);
       if (this.closed) throw closedState();
       if (this.dead) throw this.dead();
+      // As in mysql2: a query sent while a timed-out one is still the active
+      // command is queued behind it and never starts, so its own timeout
+      // never starts either.
+      if (this.stuck) {
+        world.mysql.queuedBehindStall += 1;
+        return new Promise(() => undefined);
+      }
       if (world.mysql.stallQuery?.(sql)) {
         if (timeout === undefined) {
           world.mysql.unboundedStalls += 1;
@@ -423,6 +435,7 @@ beforeEach(() => {
   world.mysql.stalledEnds = [];
   world.mysql.hangingEnds = 0;
   world.mysql.unboundedStalls = 0;
+  world.mysql.queuedBehindStall = 0;
   world.redis.instances = [];
   world.redis.connectError = null;
   world.redis.flushes = [];
@@ -695,32 +708,54 @@ describe("railway acceptance runner: the cleanup DROP is bounded", () => {
   });
 });
 
-describe("railway acceptance runner: the DROP and CREATE before the run are bounded", () => {
-  const DDL_TIMEOUT_MS = 30_000;
-  // Stalls only the first statement that matches, which precedes the
-  // migration; every later statement, including the cleanup DROPs, answers.
+describe("railway acceptance runner: every admin statement before the run is bounded", () => {
+  const STATEMENT_TIMEOUT_MS = 30_000;
+  const DROP_SQL = "DROP DATABASE IF EXISTS `ais_acceptance_test`";
+  // Stalls only the first statement that matches; every later statement,
+  // including the cleanup DROPs, answers. Records when the stall began.
+  let stallStartedAt = 0;
   const stallFirst = (prefix: string) => {
     let stalled = false;
+    stallStartedAt = 0;
     world.mysql.stallQuery = sql => {
       if (stalled || !sql.startsWith(prefix)) return false;
       stalled = true;
+      stallStartedAt = Date.now();
       return true;
     };
+  };
+  // The one statement stalled exactly for the limit, nothing waited without
+  // a limit or behind the stalled statement, nothing was spawned, and the
+  // stuck connection was closed at the socket, never ended.
+  const expectBoundedStall = (run: RunResult) => {
+    expect(run.exitCode).toBe(1);
+    expect(world.mysql.unboundedStalls).toBe(0);
+    expect(world.mysql.queuedBehindStall).toBe(0);
+    expect(world.mysql.stalledEnds).toHaveLength(1);
+    expect(world.mysql.stalledEnds[0] - stallStartedAt).toBe(
+      STATEMENT_TIMEOUT_MS
+    );
+    expect(world.spawned).toEqual([]);
+    expect(world.mysql.hangingEnds).toBe(0);
+    const stuck = world.mysql.connections.filter(c => c.stuck);
+    expect(stuck).toHaveLength(1);
+    expect(stuck[0].socketClosed).toBe(true);
+    const summary = run.summary as Summary;
+    expect(summary.cause).toBe("mysql_unavailable");
+    return summary;
   };
 
   it.each([
     { statement: "the DROP before CREATE", prefix: "DROP DATABASE" },
     { statement: "the CREATE", prefix: "CREATE DATABASE" },
   ])(
-    "ends as a named mysql_unavailable failure when $statement never returns",
+    "ends as mysql_unavailable when $statement never returns, and drops the database on the reconnection",
     async ({ prefix }) => {
       stallFirst(prefix);
 
       const run = await runRunner();
 
-      expect(run.exitCode).toBe(1);
-      const summary = run.summary as Summary;
-      expect(summary.cause).toBe("mysql_unavailable");
+      const summary = expectBoundedStall(run);
       expect(summary.errors).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
@@ -729,25 +764,80 @@ describe("railway acceptance runner: the DROP and CREATE before the run are boun
           }),
         ])
       );
-      // The statement carried the limit and ended at it; nothing waited
-      // without one, and no migration or suite ran.
-      expect(world.mysql.unboundedStalls).toBe(0);
-      expect(world.mysql.stalledEnds).toHaveLength(1);
-      expect(world.spawned).toEqual([]);
       expect(run.elapsedMs).toBeLessThanOrEqual(
-        READINESS_BUDGET_MS + 2 * DDL_TIMEOUT_MS + READINESS_BUDGET_MS
+        READINESS_BUDGET_MS + 2 * STATEMENT_TIMEOUT_MS + READINESS_BUDGET_MS
       );
-      // The database may exist, so cleanup still drops it, on its one
-      // reconnection; the connection left with the stalled statement was
-      // closed at the socket, never ended.
+      // The database may exist, so cleanup owes a DROP. It ran once more,
+      // on the one reconnection, not on the stuck admin connection.
       expect(summary.cleanup?.mysql).toBe("dropped");
-      expect(drops().at(-1)).toBe(
-        "DROP DATABASE IF EXISTS `ais_acceptance_test`"
+      expect(drops()).toHaveLength(2);
+      const [admin, retry] = world.mysql.connections;
+      expect(world.mysql.connections).toHaveLength(2);
+      expect(admin.stuck).toBe(true);
+      expect(retry.stuck).toBe(false);
+      expect(retry.queries.at(-1)).toBe(DROP_SQL);
+      expect(admin.queries.filter(sql => sql === DROP_SQL)).toHaveLength(1);
+    }
+  );
+
+  it("ends as mysql_unavailable when SELECT VERSION never returns", async () => {
+    stallFirst("SELECT VERSION");
+
+    const run = await runRunner();
+
+    const summary = expectBoundedStall(run);
+    expect(summary.errors).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          stage: "mysql.diagnose",
+          code: "PROTOCOL_SEQUENCE_TIMEOUT",
+        }),
+      ])
+    );
+    // Nothing was created, so nothing is dropped.
+    expect(summary.cleanup?.mysql).toBe("not_created");
+    expect(drops()).toEqual([]);
+  });
+
+  it.each([
+    {
+      statement: "the application-schema lookup",
+      prefix: "SELECT TABLE_SCHEMA",
+      adminUrl: `mysql://root:${MYSQL_PASSWORD}@mysql.railway.internal:3306`,
+    },
+    {
+      statement: "a synthetic-account DELETE",
+      prefix: "DELETE FROM",
+      adminUrl: ADMIN_URL,
+    },
+  ])(
+    "fails the login and never queries the held connection again when $statement never returns",
+    async ({ prefix, adminUrl }) => {
+      vi.stubEnv("ACCEPTANCE_MYSQL_ADMIN_URL", adminUrl);
+      stallFirst(prefix);
+
+      const run = await runRunner();
+
+      const summary = expectBoundedStall(run);
+      expect(summary.gates?.login.status).toBe("failed");
+      expect(summary.failures).toEqual(
+        expect.arrayContaining(["login_failed", "mysql_unavailable"])
       );
-      expect(world.mysql.hangingEnds).toBe(0);
-      const stuck = world.mysql.connections.filter(c => c.stuck);
-      expect(stuck).toHaveLength(1);
-      expect(stuck[0].socketClosed).toBe(true);
+      // The run stops before CREATE instead of queueing it behind the
+      // stalled statement, so no database exists and none is dropped.
+      expect(summary.errors).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            stage: "mysql.create",
+            code: "PROTOCOL_SEQUENCE_TIMEOUT",
+          }),
+        ])
+      );
+      expect(
+        world.mysql.queries.some(sql => sql.startsWith("CREATE DATABASE"))
+      ).toBe(false);
+      expect(drops()).toEqual([]);
+      expect(summary.cleanup?.mysql).toBe("not_created");
     }
   );
 });

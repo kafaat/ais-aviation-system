@@ -53,6 +53,8 @@ import { fileURLToPath } from "node:url";
 import {
   createConnection,
   type Connection,
+  type FieldPacket,
+  type ResultSetHeader,
   type RowDataPacket,
 } from "mysql2/promise";
 import Redis from "ioredis";
@@ -85,12 +87,12 @@ const DATABASE_NAME = /^[a-z0-9_]{1,40}_test$/;
 const MYSQL_READY_BUDGET_MS = 60_000;
 const MYSQL_READY_INTERVAL_MS = 3_000;
 const MYSQL_PROBE_TIMEOUT_MS = 15_000;
-/** Each DROP and the CREATE of the disposable database has its own limit: a
- * statement waiting on a metadata lock or on a server that stopped answering
- * must not hold the run open. mysql2 ends such a query with
- * PROTOCOL_SEQUENCE_TIMEOUT, which the runner reads as unavailable; cleanup
- * then answers with its one bounded reconnection. */
-const MYSQL_DDL_TIMEOUT_MS = 30_000;
+/** Every admin statement has its own limit (see {@link boundedQuery}): one
+ * waiting on a lock or on a server that stopped answering must not hold the
+ * run open. mysql2 ends such a query with PROTOCOL_SEQUENCE_TIMEOUT, which the
+ * runner reads as unavailable; cleanup then answers with its one bounded
+ * reconnection. */
+const MYSQL_STATEMENT_TIMEOUT_MS = 30_000;
 /** Timers fire late and the last failed step still has to be handled, so the
  * probes stop this much before the budget; the wait as a whole, measured on a
  * real clock, then stays inside {@link MYSQL_READY_BUDGET_MS}. */
@@ -314,7 +316,8 @@ async function diagnoseMysql(
   adminUrl: URL
 ): Promise<Diagnosis["mysql"]> {
   const started = Date.now();
-  const [rows] = await admin.query<RowDataPacket[]>(
+  const [rows] = await boundedQuery<RowDataPacket[]>(
+    admin,
     "SELECT VERSION() AS version"
   );
   return {
@@ -366,6 +369,38 @@ function closeHard(connection: Connection): void {
     }
   ).connection;
   core?.stream?.destroy?.();
+}
+
+/** Connections that hold a timed-out statement. mysql2 keeps that statement as
+ * the active command, so a later query on the same connection waits behind it
+ * forever: its own timer only starts when it runs. Such a connection is never
+ * queried again. */
+const stalledConnections = new WeakSet<Connection>();
+
+/** Runs one admin statement under {@link MYSQL_STATEMENT_TIMEOUT_MS}. A
+ * connection already held by a timed-out statement is refused at once, with
+ * the same code, so the caller treats it as unavailable instead of waiting. */
+async function boundedQuery<T extends RowDataPacket[] | ResultSetHeader>(
+  connection: Connection,
+  sql: string,
+  values?: unknown[]
+): Promise<[T, FieldPacket[]]> {
+  if (stalledConnections.has(connection))
+    throw Object.assign(
+      new Error("connection is held by an earlier timed-out statement"),
+      { code: "PROTOCOL_SEQUENCE_TIMEOUT" }
+    );
+  try {
+    return await connection.query<T>({
+      sql,
+      values,
+      timeout: MYSQL_STATEMENT_TIMEOUT_MS,
+    });
+  } catch (error) {
+    if (errorCode(error) === "PROTOCOL_SEQUENCE_TIMEOUT")
+      stalledConnections.add(connection);
+    throw error;
+  }
 }
 
 /** Opens a MySQL connection that has answered `SELECT 1`, retrying only
@@ -486,7 +521,8 @@ async function applicationSchema(
   fromUrl: string
 ): Promise<string> {
   if (fromUrl) return fromUrl;
-  const [rows] = await admin.query<RowDataPacket[]>(
+  const [rows] = await boundedQuery<RowDataPacket[]>(
+    admin,
     `SELECT TABLE_SCHEMA AS name FROM information_schema.TABLES
      WHERE TABLE_NAME = 'users' AND TABLE_SCHEMA NOT IN (?) AND TABLE_SCHEMA NOT LIKE '%\\_test'`,
     [SYSTEM_SCHEMAS]
@@ -508,13 +544,12 @@ function syntheticAccountCleanup(admin: Connection, schema: string) {
   return async (account: SyntheticAccount): Promise<string> => {
     const counts: string[] = [];
     const remove = async (table: string, where: string, params: unknown[]) => {
-      const [result] = await admin.query(
+      const [result] = await boundedQuery<ResultSetHeader>(
+        admin,
         `DELETE FROM \`${schema}\`.\`${table}\` WHERE ${where}`,
         params
       );
-      counts.push(
-        `${table}=${(result as { affectedRows?: number }).affectedRows ?? 0}`
-      );
+      counts.push(`${table}=${result.affectedRows ?? 0}`);
     };
     await remove("refresh_tokens", "userId = ?", [account.userId]);
     await remove("security_events", "userId = ?", [account.userId]);
@@ -808,17 +843,21 @@ async function main(): Promise<number> {
     // From here on the disposable database may exist, so cleanup owes a DROP.
     // The identifier passed the strict regex, so interpolation is safe.
     stage = "mysql.create";
+    // A statement that timed out earlier (the login journey's cleanup) still
+    // holds the admin connection; nothing was created, so nothing is owed.
+    if (stalledConnections.has(admin))
+      throw Object.assign(
+        new Error("admin connection is held by an earlier timed-out statement"),
+        { code: "PROTOCOL_SEQUENCE_TIMEOUT" }
+      );
     databaseCreated = true;
-    // Bounded like the cleanup DROP, so a stalled DROP or CREATE ends as a
-    // named mysql_unavailable failure instead of holding the run open.
-    await admin.query({
-      sql: `DROP DATABASE IF EXISTS \`${databaseName}\``,
-      timeout: MYSQL_DDL_TIMEOUT_MS,
-    });
-    await admin.query({
-      sql: `CREATE DATABASE \`${databaseName}\` CHARACTER SET ${ACCEPTANCE_DATABASE_CHARSET} COLLATE ${ACCEPTANCE_DATABASE_COLLATION}`,
-      timeout: MYSQL_DDL_TIMEOUT_MS,
-    });
+    // Bounded, so a stalled DROP or CREATE ends as a named mysql_unavailable
+    // failure instead of holding the run open.
+    await boundedQuery(admin, `DROP DATABASE IF EXISTS \`${databaseName}\``);
+    await boundedQuery(
+      admin,
+      `CREATE DATABASE \`${databaseName}\` CHARACTER SET ${ACCEPTANCE_DATABASE_CHARSET} COLLATE ${ACCEPTANCE_DATABASE_COLLATION}`
+    );
 
     // The application logs every pool checkout at DEBUG; at that volume the
     // platform's log shipper drops thousands of lines, and the assertion that
@@ -909,7 +948,7 @@ async function main(): Promise<number> {
     const sql = `DROP DATABASE IF EXISTS \`${databaseName}\``;
     if (admin && !adminLost) {
       try {
-        await admin.query({ sql, timeout: MYSQL_DDL_TIMEOUT_MS });
+        await boundedQuery(admin, sql);
         console.info(`[railway-acceptance] dropped ${databaseName}`);
         return "dropped" as const;
       } catch (error) {
@@ -934,7 +973,7 @@ async function main(): Promise<number> {
     }
     let failed = false;
     try {
-      await retry.connection.query({ sql, timeout: MYSQL_DDL_TIMEOUT_MS });
+      await boundedQuery(retry.connection, sql);
       console.info(`[railway-acceptance] dropped ${databaseName}`);
       return "dropped" as const;
     } catch (error) {
@@ -1003,7 +1042,7 @@ async function main(): Promise<number> {
     const connection = admin as Connection | null;
     await Promise.allSettled([
       connection
-        ? adminLost
+        ? adminLost || stalledConnections.has(connection)
           ? Promise.resolve(closeHard(connection))
           : connection.end()
         : null,
