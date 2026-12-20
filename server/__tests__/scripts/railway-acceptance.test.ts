@@ -280,10 +280,27 @@ vi.mock("../../../scripts/ci/railway-login-journey", () => ({
     cleanup: (account: { email: string; userId: number }) => Promise<string>
   ) => {
     if (world.login) return world.login;
-    const removed = await cleanup({
-      email: "acceptance-synthetic@example.com",
-      userId: 4242,
-    });
+    // As the real journey does (railway-login-journey.ts): a cleanup failure
+    // is recorded and fails the journey; it is not thrown.
+    let removed: string;
+    try {
+      removed = await cleanup({
+        email: "acceptance-synthetic@example.com",
+        userId: 4242,
+      });
+    } catch (error) {
+      return {
+        passed: false,
+        registerStatus: 200,
+        loginStatus: 200,
+        sessionIssued: true,
+        sessionAccepted: true,
+        logoutStatus: 200,
+        cleanup: `failed: ${(error as Error).message}`,
+        latencyMs: 12,
+        error: null,
+      };
+    }
     return {
       passed: true,
       registerStatus: 200,
@@ -840,6 +857,62 @@ describe("railway acceptance runner: every admin statement before the run is bou
       expect(summary.cleanup?.mysql).toBe("not_created");
     }
   );
+});
+
+describe("railway acceptance runner: a held admin connection after the login cleanup", () => {
+  it("closes the held connection at the socket when the Redis flush fails after a stalled DELETE", async () => {
+    let stalled = false;
+    world.mysql.stallQuery = sql => {
+      if (stalled || !sql.startsWith("DELETE FROM")) return false;
+      stalled = true;
+      return true;
+    };
+    world.redis.flushError = flush =>
+      flush === 1
+        ? Object.assign(new Error("flush refused"), { code: "ERR" })
+        : null;
+
+    const run = await runRunner();
+
+    // The run fails in redis.flush, outside a MySQL stage, so the admin
+    // connection is not marked lost; teardown must still close it at the
+    // socket, because end() would wait behind the stalled DELETE forever.
+    expect(run.exitCode).toBe(1);
+    expect(world.mysql.queuedBehindStall).toBe(0);
+    expect(world.mysql.hangingEnds).toBe(0);
+    const stuck = world.mysql.connections.filter(c => c.stuck);
+    expect(stuck).toHaveLength(1);
+    expect(stuck[0].socketClosed).toBe(true);
+    expect(world.spawned).toEqual([]);
+    expect((run.summary as Summary).cleanup?.mysql).toBe("not_created");
+  });
+
+  it("keeps using the connection when a DELETE fails with an ordinary error, not a timeout", async () => {
+    world.mysql.failQuery = sql =>
+      sql.startsWith("DELETE FROM")
+        ? Object.assign(
+            new Error("Lock wait timeout exceeded; try restarting transaction"),
+            { code: "ER_LOCK_WAIT_TIMEOUT", errno: 1205 }
+          )
+        : null;
+
+    const run = await runRunner();
+
+    // Only a statement the limit ended holds the connection. Here the login
+    // fails on its cleanup, but the run still creates, migrates and drops.
+    expect(run.exitCode).toBe(1);
+    const summary = run.summary as Summary;
+    expect(summary.failures).toEqual(["login_failed"]);
+    expect(
+      world.mysql.queries.some(sql => sql.startsWith("CREATE DATABASE"))
+    ).toBe(true);
+    expect(world.spawned.map(child => child.kind)).toEqual([
+      "migrate",
+      "verify",
+      "suite",
+    ]);
+    expect(summary.cleanup?.mysql).toBe("dropped");
+  });
 });
 
 describe("railway acceptance runner: MySQL availability", () => {

@@ -377,19 +377,14 @@ function closeHard(connection: Connection): void {
  * queried again. */
 const stalledConnections = new WeakSet<Connection>();
 
-/** Runs one admin statement under {@link MYSQL_STATEMENT_TIMEOUT_MS}. A
- * connection already held by a timed-out statement is refused at once, with
- * the same code, so the caller treats it as unavailable instead of waiting. */
+/** Runs one admin statement under {@link MYSQL_STATEMENT_TIMEOUT_MS}, and
+ * remembers the connection when that limit ends it, so no later step sends it
+ * a query that would wait behind the stalled one. */
 async function boundedQuery<T extends RowDataPacket[] | ResultSetHeader>(
   connection: Connection,
   sql: string,
   values?: unknown[]
 ): Promise<[T, FieldPacket[]]> {
-  if (stalledConnections.has(connection))
-    throw Object.assign(
-      new Error("connection is held by an earlier timed-out statement"),
-      { code: "PROTOCOL_SEQUENCE_TIMEOUT" }
-    );
   try {
     return await connection.query<T>({
       sql,
