@@ -85,6 +85,11 @@ const DATABASE_NAME = /^[a-z0-9_]{1,40}_test$/;
 const MYSQL_READY_BUDGET_MS = 60_000;
 const MYSQL_READY_INTERVAL_MS = 3_000;
 const MYSQL_PROBE_TIMEOUT_MS = 15_000;
+/** Each cleanup DROP has its own limit: a DROP waiting on a lock or a server
+ * that stopped answering must not hold the run open. mysql2 ends such a query
+ * with PROTOCOL_SEQUENCE_TIMEOUT, which the cleanup reads as unavailable and
+ * answers with its one bounded reconnection. */
+const MYSQL_DROP_TIMEOUT_MS = 30_000;
 /** Timers fire late and the last failed step still has to be handled, so the
  * probes stop this much before the budget; the wait as a whole, measured on a
  * real clock, then stays inside {@link MYSQL_READY_BUDGET_MS}. */
@@ -181,9 +186,10 @@ const REDACTIONS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\b(bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[redacted]"],
   // Cookie and Set-Cookie header values, to the end of the header.
   [/\b((?:set-)?cookie["']?\s*[:=]\s*["']?)[^\r\n"'\\]+/gi, "$1[redacted]"],
-  // Session ids and tokens written as name=value or name: value.
+  // Session ids, CSRF values and tokens written as name=value or name: value,
+  // also under a prefix such as app_session_id, x-session-id or __Host-csrf.
   [
-    /(?<![A-Za-z0-9_.-])((?:connect\.)?sid|session(?:[_-]?(?:id|token))?|(?:access|refresh|id|csrf)[_-]?token|token|jwt)(["']?\s*[=:]\s*["']?)[^\s"'\\,;&]+/gi,
+    /(?<![A-Za-z0-9_.-])((?:[A-Za-z0-9_.-]*[_.-])?(?:sid|phpsessid|sessid|session(?:[_-]?(?:id|token))?|(?:access|refresh|id|csrf|xsrf)[_-]?token|csrf|xsrf|token|jwt))(["']?\s*[=:]\s*["']?)[^\s"'\\,;&]+/gi,
     "$1$2[redacted]",
   ],
   // JWT-shaped values.
@@ -881,7 +887,7 @@ async function main(): Promise<number> {
     const sql = `DROP DATABASE IF EXISTS \`${databaseName}\``;
     if (admin && !adminLost) {
       try {
-        await admin.query(sql);
+        await admin.query({ sql, timeout: MYSQL_DROP_TIMEOUT_MS });
         console.info(`[railway-acceptance] dropped ${databaseName}`);
         return "dropped" as const;
       } catch (error) {
@@ -905,7 +911,7 @@ async function main(): Promise<number> {
       return "failed" as const;
     }
     try {
-      await retry.connection.query(sql);
+      await retry.connection.query({ sql, timeout: MYSQL_DROP_TIMEOUT_MS });
       console.info(`[railway-acceptance] dropped ${databaseName}`);
       return "dropped" as const;
     } catch (error) {

@@ -468,6 +468,30 @@ refactor: Improve RBAC middleware
 5. Monitor deployment
 6. Update changelog
 
+## Lessons from CI failures
+
+Every failure that blocked CI is recorded here with its root cause and treatment, so the same class does not come back.
+
+### `main` went red with no change to `main` (4 to 19 December 2026)
+
+From 15 December every open PR failed the same four checks, including a one-line GitHub Action bump, although `main` had not changed since 4 December.
+
+- **Root causes.**
+  - New advisories were published against unchanged dependencies: Vite (critical), and DOMPurify, cross-spawn and unzipper (high). `pnpm audit --audit-level=high` and Trivy then failed.
+  - CI does not run on `main` by itself, so the first sign was red Dependabot PRs.
+  - `e2e/local-ticket-revalidation.spec.ts` moved a ticket from a flight 42 days out to one 49 days out. When that week crossed a month end, the seasonal multiplier changed the fare and an earlier guard fired.
+- **Treatment.** #438 bumped the dependencies, added the unzipper 0.12.5 override, and kept both fixture dates in one pricing month. The lab receipt is `ais438-v1`.
+- **Rule.** E2E and acceptance fixtures must not depend on where today falls in the month. Use fixed far-future dates in one pricing period.
+- **Open proposal.** A scheduled run on `main` would turn `main` red before new advisories block PRs. That is a `.github/**` change, so it needs the owner's approval.
+
+### A Production Gates job cancelled at its 25-minute limit (20 December 2026)
+
+On #440, the MySQL 8.0 "Migration Replay and Live Transaction Acceptance" job was cancelled at its `timeout-minutes: 25`. Two tests in `price-alert-delivery-mysql.test.ts` had failed. One hit a 10-second test timeout, and the next hit a duplicate key left by the first.
+
+- **Root cause.** The runner was slow. Every test file ran 1.6 to 2.2 times longer than on `main`, including files the PR does not touch. The MySQL 9.7 job on the same head ran within 7% of `main`.
+- **Treatment.** One re-run of the failed job, as the re-run rule allows. It passed, and the step that had hit the limit took its usual 13 minutes.
+- **Rule.** Before calling a cancelled or timed-out job a runner problem, compare per-file durations against a recent `main` run and against the other MySQL job on the same head. A slowdown confined to the PR's own files is the PR's problem.
+
 ## 🆘 Support
 
 For CI/CD issues:

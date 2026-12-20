@@ -602,6 +602,60 @@ describe("railway acceptance runner: cleanup verdicts", () => {
   });
 });
 
+describe("railway acceptance runner: the cleanup DROP is bounded", () => {
+  const DROP_TIMEOUT_MS = 30_000;
+  // The first DROP precedes CREATE; only the cleanup DROPs (the second and
+  // later) stall here.
+  const stallCleanupDrops = (stalls: number) => {
+    let drops = 0;
+    world.mysql.stallQuery = sql => {
+      if (!sql.startsWith("DROP DATABASE")) return false;
+      drops += 1;
+      return drops >= 2 && drops < 2 + stalls;
+    };
+  };
+
+  it("fails the cleanup within its limits when the DROP never returns", async () => {
+    stallCleanupDrops(2);
+    let suiteEndedAt = 0;
+    world.onChild = kind => {
+      if (kind === "suite") suiteEndedAt = Date.now();
+    };
+
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(1);
+    const summary = run.summary as Summary;
+    expect(summary.cleanup?.mysql).toBe("failed");
+    expect(summary.failures).toEqual(
+      expect.arrayContaining(["mysql_unavailable", "mysql_cleanup_failed"])
+    );
+    // Both cleanup DROPs carried the limit; nothing waited without one.
+    expect(world.mysql.unboundedStalls).toBe(0);
+    expect(world.mysql.stalledEnds).toHaveLength(2);
+    // The first stalled DROP, one bounded reconnection, the second stalled DROP.
+    for (const ended of world.mysql.stalledEnds)
+      expect(ended - suiteEndedAt).toBeLessThanOrEqual(
+        2 * DROP_TIMEOUT_MS + READINESS_BUDGET_MS
+      );
+  });
+
+  it("drops the database on the one reconnection when only the first DROP stalls", async () => {
+    stallCleanupDrops(1);
+
+    const run = await runRunner();
+
+    expect(run.exitCode).toBe(1);
+    const summary = run.summary as Summary;
+    expect(summary.cleanup?.mysql).toBe("dropped");
+    expect(summary.failures).toContain("mysql_unavailable");
+    expect(summary.failures).not.toContain("mysql_cleanup_failed");
+    expect(world.mysql.unboundedStalls).toBe(0);
+    expect(world.mysql.stalledEnds).toHaveLength(1);
+    expect(drops()).toHaveLength(3);
+  });
+});
+
 describe("railway acceptance runner: MySQL availability", () => {
   it("ends as a named mysql_unavailable failure when MySQL never becomes ready", async () => {
     world.mysql.connectFailure = () => serverShutdown();
@@ -976,6 +1030,26 @@ describe("railway acceptance runner: redaction, one layer at a time", () => {
       "a JWT",
       "invalid eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.c2lnbmF0dXJlLTk5",
       "eyJzdWIiOiI0MiJ9",
+    ],
+    [
+      "AIS's own bare session cookie",
+      "session rejected app_session_id=appSessionValue-62Qd",
+      "appSessionValue-62Qd",
+    ],
+    [
+      "a prefixed session id header",
+      "upstream refused x-session-id: headerSession-18Wv",
+      "headerSession-18Wv",
+    ],
+    [
+      "a PHP session id",
+      "proxy replied PHPSESSID=phpSessionValue-40Tn",
+      "phpSessionValue-40Tn",
+    ],
+    [
+      "a prefixed CSRF cookie",
+      "token mismatch __Host-csrf=csrfValue-93Kr",
+      "csrfValue-93Kr",
     ],
   ])(
     "removes %s from the login error, the gate and the logs",
