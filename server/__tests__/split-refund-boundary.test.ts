@@ -48,6 +48,18 @@ const receipt = (split = 1) =>
 const preview = () => getSplitRefundCancellation(7, owner);
 const resume = (splitId = 1) =>
   resumeSplitRefundCancellation({ bookingId: 7, splitId }, owner);
+// Owner decision: a share flagged for review, or whose provider outcome is
+// unknown, is resolved by an admin; the owner's resume is refused.
+const adminResume = (splitId = 1) =>
+  resumeSplitRefundCancellation(
+    { bookingId: 7, splitId },
+    { id: 70, role: "admin" }
+  );
+const AWAITING_REVIEW = {
+  code: "PRECONDITION_FAILED",
+  message:
+    "Cancellation refund is awaiting admin review; it cannot be resumed here",
+};
 const reserve = async () => {
   const q = (await preview()).quote!;
   return reserveSplitRefundCancellation(
@@ -87,6 +99,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-09-11T12:00:00Z"));
   fixture = transactionMemory({
+    // The booking's airline is operational (self-service refunds require it).
+    tenants: [{ id: 3, status: "active" }],
     bookings: [
       {
         id: 7,
@@ -591,7 +605,9 @@ describe("durable payer refund execution", () => {
     expect(items()[0].errorCode).toBe("unknown_provider_outcome");
     expect(state.create).toHaveBeenCalledTimes(1);
     provider.set("later", refundFor());
-    await resume();
+    await expect(resume()).rejects.toMatchObject(AWAITING_REVIEW);
+    expect(items()[0].errorCode).toBe("unknown_provider_outcome");
+    await adminResume();
     expect(items()[0].status).toBe("succeeded");
     expect(state.create).toHaveBeenCalledTimes(1);
   });
@@ -704,7 +720,8 @@ describe("durable payer refund execution", () => {
     expect(plan().status).toBe("review_required");
     expect(items()[0].errorCode).toBe("provider_reversed_refund");
     await verified(refundFor());
-    await resume();
+    await expect(resume()).rejects.toMatchObject(AWAITING_REVIEW);
+    await adminResume();
     expect(items()[0].status).toBe("review_required");
     expect(state.create).toHaveBeenCalledTimes(2);
   });
