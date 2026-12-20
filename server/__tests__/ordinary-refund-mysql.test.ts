@@ -30,6 +30,8 @@ const provider = vi.hoisted(() => ({
   fail: false,
   // Runs after each assertTenantOperational call that passed.
   afterTenantCheck: (async () => undefined) as () => Promise<unknown>,
+  // Provider history reads, by payment intent.
+  listed: [] as string[],
 }));
 vi.mock("../db", () => ({ getDb: () => provider.db }));
 // Pass-through, with a hook to land a suspension right after a check passed.
@@ -51,8 +53,9 @@ vi.mock("../stripe", () => ({
     refunds: {
       create: provider.create,
       retrieve: async () => provider.refund,
-      list: () => ({
+      list: ({ payment_intent }: { payment_intent: string }) => ({
         async *[Symbol.asyncIterator]() {
+          provider.listed.push(payment_intent);
           if (provider.refund) yield provider.refund;
         },
       }),
@@ -76,6 +79,11 @@ import {
   getZeroCancellationReceipt,
 } from "../services/zero-refund-cancellation.service";
 import { processPendingOrdinaryRefunds } from "../services/ordinary-refund.service";
+import {
+  getSplitRefundCancellation,
+  reserveSplitRefundCancellation,
+  resumeSplitRefundCancellation,
+} from "../services/split-refund.service";
 
 const nativeDescribe =
   process.env.AIS_DISPOSABLE_DATABASE === "true" &&
@@ -102,6 +110,7 @@ nativeDescribe.sequential(
       provider.refund = null;
       provider.fail = false;
       provider.afterTenantCheck = async () => undefined;
+      provider.listed = [];
       provider.create
         .mockReset()
         .mockImplementation(async (request: Stripe.RefundCreateParams) => {
@@ -432,6 +441,130 @@ nativeDescribe.sequential(
         .from(schema.tenants)
         .where(eq(schema.tenants.id, 3));
       expect(airline.status).toBe("suspended");
+    }, 60000);
+
+    // Lab receipt ais440-v1, case F2: a split share flagged for review with an
+    // unknown provider outcome is resolved only by an admin. Owners, personal
+    // or airline, are refused before any provider call.
+    it("refuses an owner's resume of a review-flagged split share; an admin resolves it", async () => {
+      await fixture.db
+        .update(schema.bookings)
+        .set({ stripePaymentIntentId: null })
+        .where(eq(schema.bookings.id, 71));
+      await fixture.db
+        .delete(schema.paymentReceipts)
+        .where(
+          eq(schema.paymentReceipts.paymentIntentId, "pi_native_cancellation")
+        );
+      await fixture.db
+        .update(schema.seatInventory)
+        .set({
+          status: "occupied",
+          checkInNonce: null,
+          boardingPassIssued: false,
+        })
+        .where(eq(schema.seatInventory.bookingId, 71));
+      for (const [index, payer] of ["a", "b"].entries()) {
+        await fixture.db.insert(schema.paymentSplits).values({
+          id: 501 + index,
+          bookingId: 71,
+          payerEmail: `payer-${payer}@example.test`,
+          payerName: `Payer ${payer}`,
+          amount: 10000,
+          percentage: "50.00",
+          status: "paid",
+          stripePaymentIntentId: `pi_native_split_${payer}`,
+          paymentToken: `native-f2-share-${payer}`,
+          expiresAt: new Date("2030-06-09T00:00:00Z"),
+        });
+        await fixture.db.insert(schema.paymentReceipts).values({
+          paymentIntentId: `pi_native_split_${payer}`,
+          bookingId: 71,
+          targetId: 501 + index,
+          userId: 9,
+          kind: "split_payment",
+          amount: 10000,
+          refundedAmount: 0,
+          currency: "SAR",
+          settlementStatus: "applied",
+        });
+      }
+      const readOwner = async () =>
+        (
+          await fixture.db
+            .select()
+            .from(schema.users)
+            .where(eq(schema.users.id, 9))
+        )[0];
+      await fixture.db
+        .update(schema.users)
+        .set({ tenantId: null })
+        .where(eq(schema.users.id, 9));
+      const personal = await readOwner();
+      const quote = (await getSplitRefundCancellation(71, personal)).quote!;
+      await reserveSplitRefundCancellation(
+        {
+          bookingId: 71,
+          quoteHash: quote.quoteHash,
+          reason: "requested_by_customer",
+        },
+        personal
+      );
+      const readShare = async () =>
+        (
+          await fixture.db
+            .select()
+            .from(schema.bookingRefundItems)
+            .where(eq(schema.bookingRefundItems.splitId, 501))
+        )[0];
+      const share = await readShare();
+      await fixture.db
+        .update(schema.bookingRefundItems)
+        .set({
+          status: "review_required",
+          errorCode: "unknown_provider_outcome",
+          requestedAt: new Date(),
+        })
+        .where(eq(schema.bookingRefundItems.id, share.id));
+      // The provider holds the share's refund: resolving it is the admin push.
+      provider.refund = {
+        id: "re_native_flagged",
+        object: "refund",
+        status: "succeeded",
+        amount: share.refundAmount,
+        currency: "sar",
+        payment_intent: share.paymentIntentId,
+        charge: "ch_native_flagged",
+        metadata: JSON.parse(share.requestPayload).metadata,
+      };
+      const flagged = await readShare();
+      await fixture.db
+        .update(schema.users)
+        .set({ tenantId: 3 })
+        .where(eq(schema.users.id, 9));
+      const airline = await readOwner();
+      for (const owner of [personal, airline])
+        await expect(
+          resumeSplitRefundCancellation({ bookingId: 71, splitId: 501 }, owner)
+        ).rejects.toMatchObject({
+          code: "PRECONDITION_FAILED",
+          message:
+            "Cancellation refund is awaiting admin review; it cannot be resumed here",
+        });
+      expect(provider.listed).toEqual([]);
+      expect(provider.create).not.toHaveBeenCalled();
+      expect(await readShare()).toEqual(flagged);
+
+      await resumeSplitRefundCancellation(
+        { bookingId: 71, splitId: 501 },
+        { id: 2, role: "admin" }
+      );
+      expect(provider.listed).toEqual([share.paymentIntentId]);
+      expect(provider.create).not.toHaveBeenCalled();
+      expect(await readShare()).toMatchObject({
+        status: "succeeded",
+        refundId: "re_native_flagged",
+      });
     }, 60000);
 
     it("retains failed refunds as terminal evidence without releasing carriage", async () => {

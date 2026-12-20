@@ -683,9 +683,23 @@ async function processItem(bookingId: number, splitId: number, actor?: Actor) {
       await assertTenantOperational(tx, booking.tenantId);
     if (!(await lockPlan(tx, bookingId)))
       throw unavailable("Cancellation plan not found");
-    const item = (await lockItems(tx, bookingId)).find(
-      i => i.splitId === splitId
-    );
+    const items = await lockItems(tx, bookingId);
+    // Owner decision: resolving or pushing a share flagged for review, or
+    // whose provider outcome is unknown, is the admin's action; an owner
+    // waits, as the worker leaves it. Checked before any provider call.
+    if (
+      actor &&
+      !isAdmin(actor.role) &&
+      items.some(
+        i =>
+          i.status === "review_required" ||
+          i.errorCode === "unknown_provider_outcome"
+      )
+    )
+      throw unavailable(
+        "Cancellation refund is awaiting admin review; it cannot be resumed here"
+      );
+    const item = items.find(i => i.splitId === splitId);
     if (!item)
       throw new TRPCError({
         code: "NOT_FOUND",

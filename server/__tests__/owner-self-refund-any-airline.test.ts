@@ -861,7 +861,8 @@ describe("resuming a saved cancellation", () => {
   };
   const AWAITING_REVIEW = {
     code: "PRECONDITION_FAILED",
-    message: expect.stringContaining("awaiting admin review"),
+    message:
+      "Cancellation refund is awaiting admin review; it cannot be resumed here",
   };
   const MULTI_INTENT = {
     payment_receipts: [
@@ -999,4 +1000,128 @@ describe("resuming a saved cancellation", () => {
       );
     }
   );
+
+  // Either half of the review condition refuses on its own.
+  it.each(
+    KINDS.flatMap(([kind, extra, parts]) =>
+      [
+        [
+          "status only",
+          { status: "review_required", errorCode: "provider_refund_conflict" },
+        ],
+        [
+          "unknown outcome only",
+          { status: "requesting", errorCode: "unknown_provider_outcome" },
+        ],
+      ].map(([half, flag]) => [kind, half, flag, extra, parts] as const)
+    )
+  )(
+    "refuses the owner's %s resume flagged by %s",
+    async (_kind, _half, flag, extra, parts) => {
+      await acceptedThenTransportFailure(extra, parts);
+      Object.assign(fixture.rows("ordinary_booking_refunds")[0], flag);
+      await expect(
+        callerFor(personalOwner).create({ bookingId: 7 })
+      ).rejects.toMatchObject(AWAITING_REVIEW);
+      expect(boundary.create).not.toHaveBeenCalled();
+      expect(fixture.rows("ordinary_booking_refunds")[0]).toMatchObject(flag);
+    }
+  );
+});
+
+// Lab receipt ais440-v1, case F2: a split share flagged for review, or with
+// an unknown provider outcome, is resolved or pushed only by an admin. An
+// owner's resume is refused before any provider call, for every share of
+// that cancellation.
+describe("resuming a review-flagged split share", () => {
+  const AWAITING_REVIEW = {
+    code: "PRECONDITION_FAILED",
+    message:
+      "Cancellation refund is awaiting admin review; it cannot be resumed here",
+  };
+  const airlineOwner: Actor = { id: 9, role: "user", tenantId: AIRLINE };
+  const share = (splitId: number) =>
+    fixture.rows("booking_refund_items").find(i => i.splitId === splitId)!;
+  const FLAGS = [
+    [
+      "flagged",
+      { status: "review_required", errorCode: "unknown_provider_outcome" },
+    ],
+    [
+      "status only",
+      { status: "review_required", errorCode: "provider_refund_conflict" },
+    ],
+    [
+      "unknown outcome only",
+      { status: "requesting", errorCode: "unknown_provider_outcome" },
+    ],
+  ] as const;
+
+  async function reservedThenFlagged(
+    flag: Record<string, string>,
+    providerHoldsRefund: boolean
+  ) {
+    seedSplit();
+    const owner = callerFor(personalOwner);
+    const quote = (await owner.splitCancellation({ bookingId: 7 })).quote!;
+    await owner.cancelSplitBooking({
+      bookingId: 7,
+      quoteHash: quote.quoteHash,
+    });
+    const item = share(1);
+    Object.assign(item, { ...flag, requestedAt: new Date() });
+    if (providerHoldsRefund)
+      boundary.refunds.push({
+        id: "re_flagged",
+        object: "refund",
+        status: "succeeded",
+        amount: item.refundAmount,
+        currency: "sar",
+        payment_intent: item.paymentIntentId,
+        charge: "ch_flagged",
+        metadata: JSON.parse(item.requestPayload).metadata,
+        created: Math.floor(Date.now() / 1000),
+      });
+    boundary.listed = [];
+    return structuredClone(item);
+  }
+
+  it.each(
+    FLAGS.flatMap(([name, flag]) =>
+      [
+        ["personal", personalOwner],
+        ["airline", airlineOwner],
+      ].flatMap(([who, actor]) =>
+        [true, false].map(held => [name, who, held, flag, actor] as const)
+      )
+    )
+  )(
+    "refuses the %s share to the %s owner (provider holds a refund: %s) with no provider call",
+    async (_name, _who, held, flag, actor) => {
+      const before = await reservedThenFlagged(flag, held);
+      const owner = callerFor(actor as Actor);
+      for (const splitId of [1, 2])
+        await expect(
+          owner.resumeSplitCancellation({ bookingId: 7, splitId })
+        ).rejects.toMatchObject(AWAITING_REVIEW);
+      expect(boundary.listed).toEqual([]);
+      expect(boundary.create).not.toHaveBeenCalled();
+      expect(share(1)).toEqual(before);
+    }
+  );
+
+  it("lets an admin resolve the flagged share from the provider's refund", async () => {
+    await reservedThenFlagged(FLAGS[0][1], true);
+    await callerFor({
+      id: 2,
+      role: "admin",
+      tenantId: null,
+    }).resumeSplitCancellation({ bookingId: 7, splitId: 1 });
+    expect(boundary.listed).toEqual(["pi_1"]);
+    expect(boundary.create).not.toHaveBeenCalled();
+    expect(share(1)).toMatchObject({
+      status: "succeeded",
+      refundId: "re_flagged",
+    });
+  });
 });
