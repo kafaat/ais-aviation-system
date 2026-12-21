@@ -1,7 +1,7 @@
-fastapi==0.168.0
+fastapi==0.168.3
 # First patched Starlette line for the form limits and URL validation advisories.
 starlette==1.10.0
-uvicorn[standard]==0.56.0
+uvicorn[standard]==0.58.0
 sqlalchemy==2.1.10
 pymysql==1.2.4
 cryptography==50.0.2
@@ -9,5 +9,5 @@ bcrypt==4.2.1
 pydantic==2.14.4
 pydantic-settings==2.16.4
 email-validator==2.4.0
-python-multipart==0.0.34
+python-multipart==0.0.36
 httpx==0.29.0
