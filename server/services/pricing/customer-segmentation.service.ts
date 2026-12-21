@@ -105,6 +105,21 @@ class SegmentRulesChanged extends Error {
   }
 }
 
+// MySQL ER_LOCK_NOWAIT: the customer row is locked by another transaction.
+const ER_LOCK_NOWAIT = 3572;
+function isCustomerRowBusy(error: unknown): boolean {
+  for (let current = error; current;) {
+    const { errno, code, cause } = current as {
+      errno?: number;
+      code?: string;
+      cause?: unknown;
+    };
+    if (errno === ER_LOCK_NOWAIT || code === "ER_LOCK_NOWAIT") return true;
+    current = cause;
+  }
+  return false;
+}
+
 // RFM thresholds
 const RECENCY_THRESHOLDS = [7, 30, 90, 180]; // days
 const FREQUENCY_THRESHOLDS = [1, 3, 6, 12]; // bookings per year
@@ -149,7 +164,7 @@ async function getCustomerProfileWithRules(
     const rfm = calculateRFMScores(metrics);
     const segments = assignSegments(metrics, rfm, snapshot.rules);
 
-    let affectedSegments: number[];
+    let affectedSegments: number[] | null;
     try {
       // Cache entries save the expensive history read, not the durable
       // membership check. A cached profile must not hide a failed/stale write.
@@ -162,12 +177,24 @@ async function getCustomerProfileWithRules(
         rfm
       );
     } catch (error) {
-      if (!(error instanceof SegmentRulesChanged)) throw error;
-      snapshot = error.snapshot;
-      continue;
+      if (isCustomerRowBusy(error)) {
+        // Pricing can run inside a caller's transaction that already holds
+        // this customer's row lock (for example a booking modification
+        // quote). Persisting membership on a second connection would wait on
+        // that caller until the lock wait timeout. Price with the computed
+        // segments now; the next profile request or the bulk pass persists
+        // the membership.
+        affectedSegments = null;
+      } else {
+        if (!(error instanceof SegmentRulesChanged)) throw error;
+        snapshot = error.snapshot;
+        continue;
+      }
     }
 
-    if (bulkAffectedSegments) {
+    if (affectedSegments === null) {
+      // Not persisted: neither recount nor cache, so the next request retries.
+    } else if (bulkAffectedSegments) {
       for (const id of affectedSegments) bulkAffectedSegments.add(id);
     } else {
       await updateMemberCounts(db, affectedSegments);
@@ -180,7 +207,8 @@ async function getCustomerProfileWithRules(
       pricingAdjustment: calculatePricingAdjustment(segments, metrics),
     };
 
-    if (!cached) await cacheService.set(cacheKey, profile, PROFILE_CACHE_TTL);
+    if (!cached && affectedSegments !== null)
+      await cacheService.set(cacheKey, profile, PROFILE_CACHE_TTL);
     return profile;
   }
   throw new Error(
@@ -631,11 +659,13 @@ function persistAssignments(
     // acquiring the authority so an older calculation cannot overwrite a
     // profile already persisted using newer rules. The shared definition lock
     // lasts only for this short write transaction, never the bulk pass.
+    // NOWAIT: never wait on a transaction that already holds this customer's
+    // row; getCustomerProfileWithRules treats that as "persist later".
     const [customer] = await tx
       .select({ id: users.id })
       .from(users)
       .where(eq(users.id, userId))
-      .for("update");
+      .for("update", { noWait: true });
     if (!customer) throw new Error("Customer not found");
     const currentSnapshot = await loadSegmentRules(tx, true);
     if (currentSnapshot.digest !== snapshot.digest) {
