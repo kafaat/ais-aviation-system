@@ -1429,6 +1429,33 @@ nativeDescribe.sequential(
         expect(await shownRefundA()).toBe(0);
       });
 
+      it("R5: a share reviewed after a lost dispute shows nothing refunded once the provider reports the refund canceled", async () => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        lostResponse();
+        await resumeA(customer);
+        await refundEvent("refund.updated", "evt_r5_canceled_settled");
+        const [settled] = await splitItems();
+        expect(settled.status).toBe("succeeded");
+        await close("lost", payerA, "evt_r5_canceled_lost");
+        expect(await shownRefundA()).toBe(settled.refundAmount);
+        provider.byId[`re_${payerA.payment_intent}`].status = "canceled";
+        await refundEvent("refund.updated", "evt_r5_canceled");
+        expect((await splitItems())[0]).toMatchObject({
+          status: "review_required",
+          errorCode: "refund_after_lost_dispute",
+          providerStatus: "canceled",
+        });
+        expect(await receiptA()).toBe(settled.refundAmount);
+        expect(await shownRefundA()).toBe(0);
+        // The customer reads the same response.
+        expect(
+          responseContracts.splitCancellation
+            .parse(await getSplitRefundCancellation(71, customer))
+            .plan?.items.find(i => i.splitId === 501)?.refundedAmount
+        ).toBe(0);
+      });
+
       it("R5: a share reviewed because the provider reversed its refund shows nothing refunded", async () => {
         await splitFunding();
         await reserveSplitCancellation();
