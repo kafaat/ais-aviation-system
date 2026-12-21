@@ -258,7 +258,12 @@ export function prepareProposal(
       );
     const previousSource = sources[0][1];
     git("merge-base", "--is-ancestor", previousSource, source);
-    verifyProposalChanges(git, previousSource, previous, version);
+    // A normal main merge can advance the proposal's code without regenerating
+    // its managed notes. Only changes beyond their shared main ancestor belong
+    // to the proposal; keep the same strict file and package-version guards.
+    const proposalBase = git("merge-base", source, previous);
+    git("merge-base", "--is-ancestor", previousSource, proposalBase);
+    verifyProposalChanges(git, proposalBase, previous, version);
     const previousPackage = JSON.parse(
       git("show", `${previousSource}:package.json`)
     );

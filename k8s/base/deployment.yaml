@@ -141,18 +141,6 @@ spec:
               drop:
                 - ALL
 
-      # Init container for database readiness check
-      initContainers:
-        - name: wait-for-db
-          image: busybox:1.36
-          command:
-            ["sh", "-c", 'echo "Checking database connectivity..." && sleep 5']
-          securityContext:
-            runAsNonRoot: true
-            runAsUser: 1000
-            readOnlyRootFilesystem: true
-            allowPrivilegeEscalation: false
-
 ---
 # Service Account for the API
 apiVersion: v1

@@ -1,9 +1,12 @@
 """Exercise the auth HTTP contract with the real ASGI stack and isolated SQLite."""
 
+import inspect
 import os
 import unittest
 from unittest.mock import patch
 
+import anyio.to_thread
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -216,6 +219,51 @@ class AuthHttpContractTest(unittest.TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json(), {"detail": "Database unavailable"})
         self.assertNotIn("synthetic-private-database-error", response.text)
+
+    def test_liveness_route_uses_an_async_endpoint(self):
+        routes = [
+            route
+            for route in auth.app.routes
+            if isinstance(route, APIRoute)
+            and route.path == "/auth/live"
+            and "GET" in route.methods
+        ]
+        self.assertEqual(len(routes), 1)
+        self.assertTrue(inspect.iscoroutinefunction(routes[0].endpoint))
+
+    def test_liveness_request_does_not_use_anyio_worker_dispatch(self):
+        with patch.object(
+            anyio.to_thread, "run_sync", wraps=anyio.to_thread.run_sync
+        ) as worker_dispatch:
+            response = self.client.get("/auth/live")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"alive": True})
+        worker_dispatch.assert_not_called()
+
+    def test_liveness_remains_available_when_database_readiness_fails(self):
+        class UnavailableDatabase:
+            def execute(self, _statement):
+                raise RuntimeError("synthetic-private-database-error")
+
+        with patch.dict(
+            auth.app.dependency_overrides,
+            {auth.get_db: lambda: UnavailableDatabase()},
+        ):
+            self.assertEqual(self.client.get("/auth/health").status_code, 503)
+            response = self.client.get("/auth/live")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"alive": True})
+
+    def test_liveness_never_opens_a_database_session_or_requires_a_token(self):
+        def unexpected_db_access():
+            self.fail("Process liveness must not acquire a database session")
+
+        with patch.dict(
+            auth.app.dependency_overrides, {auth.get_db: unexpected_db_access}
+        ), patch.object(auth, "SessionLocal", side_effect=AssertionError("DB access")):
+            response = self.client.get("/auth/live")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"alive": True})
 
     def test_cors_preflight_preserves_the_configured_origin_boundary(self):
         for origin, expected_status in (

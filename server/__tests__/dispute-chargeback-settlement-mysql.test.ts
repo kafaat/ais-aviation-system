@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import { responseContracts } from "../contracts/refunds";
 import {
   afterAll,
   afterEach,
@@ -1299,38 +1300,301 @@ nativeDescribe.sequential(
         }
       );
 
-      // Known limit, pinned so that a change to it is deliberate. Only a lost
-      // dispute sends a share to finance. While the payer's dispute only has
-      // funds withdrawn, a refund event settles the share as usual; if that
-      // dispute is lost afterwards, nothing raises it again.
-      it("known limit (N3): a refund event while the payer's dispute only has funds withdrawn settles the share, and a later lost close raises nothing", async () => {
+      it("R5: a lost close after settled refund surfaces finance review without reposting money", async () => {
         await splitFunding();
         await reserveSplitCancellation();
         lostResponse();
         await resumeA(customer);
         await withdraw(payerA);
-        await refundEvent("refund.updated", "evt_native_s08_refund_a_held");
+        await refundEvent("refund.updated", "evt_r5_settled_before_loss");
         const [a] = await splitItems();
-        expect(a).toMatchObject({
-          status: "succeeded",
-          errorCode: null,
-          refundId: `re_${payerA.payment_intent}`,
+        expect(a.status).toBe("succeeded");
+        const ledgerBefore = await refundLedger();
+        await close("lost", payerA, "evt_r5_lost");
+        expect((await splitItems())[0]).toMatchObject({
+          status: "review_required",
+          errorCode: "refund_after_lost_dispute",
+          refundId: a.refundId,
         });
-        expect(await receiptA()).toBe(a.refundAmount);
-        await close("lost", payerA);
-        later(200);
-        await processPendingSplitRefunds();
+        expect(await planStatus()).toBe("review_required");
+        await close("lost", payerA, "evt_r5_lost");
+        await close("lost", payerA, "evt_r5_lost_duplicate");
         await resumeA(admin);
-        await refundEvent(
-          "refund.updated",
-          "evt_native_s08_refund_a_held_again"
+        expect(await receiptA()).toBe(a.refundAmount);
+        expect(
+          (await getSplitRefundCancellation(71, admin)).plan?.items.find(
+            i => i.splitId === 501
+          )?.refundedAmount
+        ).toBe(a.refundAmount);
+        expect(await refundLedger()).toEqual(ledgerBefore);
+        expect(await reviewEvents()).toHaveLength(1);
+      });
+
+      // Only a share refunded through the provider can overlap a lost dispute.
+      // A share the chargeback itself settled carries no refund id.
+      it("R5: a share settled by its payer's chargeback is not reviewed by later dispute events", async () => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        await withdraw(payerA);
+        await close("lost", payerA, "evt_r5_cb_lost");
+        distinctRefunds("succeeded");
+        later(61);
+        await processPendingSplitRefunds();
+        const settled = {
+          status: "succeeded",
+          errorCode: "settled_by_chargeback",
+          refundId: null,
+        };
+        expect((await splitItems())[0]).toMatchObject(settled);
+        const ledgerBefore = await refundLedger();
+        await close("lost", payerA, "evt_r5_cb_lost_again");
+        await deliver(
+          "charge.dispute.updated",
+          { ...payerA, status: "lost" },
+          "evt_r5_cb_updated"
         );
+        await close(
+          "lost",
+          { ...payerA, id: "dp_r5_cb_second" },
+          "evt_r5_cb_second"
+        );
+        expect((await splitItems())[0]).toMatchObject(settled);
+        expect(await reviewEvents()).toEqual([]);
+        expect(await refundLedger()).toEqual(ledgerBefore);
+      });
+
+      // Only a lost dispute sends a settled share to finance; every other
+      // dispute event on the payer's collection leaves it settled.
+      it("R5: a settled share is not reviewed when its payer's dispute is withdrawn, reinstated and won", async () => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        lostResponse();
+        await resumeA(customer);
+        await refundEvent("refund.updated", "evt_r5_won_settled");
+        const [settled] = await splitItems();
+        expect(settled.status).toBe("succeeded");
+        const ledgerBefore = await refundLedger();
+        await deliver(
+          "charge.dispute.created",
+          { ...payerA, status: "needs_response" },
+          "evt_r5_won_created"
+        );
+        await withdraw(payerA, "evt_r5_won_withdrawn");
+        await deliver(
+          "charge.dispute.funds_reinstated",
+          { ...payerA, status: "won" },
+          "evt_r5_won_reinstated"
+        );
+        await close("won", payerA, "evt_r5_won_closed");
         expect((await splitItems())[0]).toMatchObject({
           status: "succeeded",
           errorCode: null,
+          refundId: settled.refundId,
         });
-        expect(await receiptA()).toBe(a.refundAmount);
         expect(await reviewEvents()).toEqual([]);
+        expect(await refundLedger()).toEqual(ledgerBefore);
+      });
+
+      // Owner decision (20 Dec): a share under review shows its posted refund
+      // only when it was reviewed after a lost dispute and the provider has not
+      // reported the refund failed or canceled. Otherwise it shows zero.
+      const shownRefundA = async () =>
+        responseContracts.splitCancellation
+          .parse(await getSplitRefundCancellation(71, admin))
+          .plan?.items.find(i => i.splitId === 501)?.refundedAmount;
+
+      it("R5: a share reviewed after a lost dispute shows its posted refund until the provider fails it", async () => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        lostResponse();
+        await resumeA(customer);
+        await refundEvent("refund.updated", "evt_r5_shown_settled");
+        const [settled] = await splitItems();
+        expect(settled.status).toBe("succeeded");
+        await close("lost", payerA, "evt_r5_shown_lost");
+        expect((await splitItems())[0]).toMatchObject({
+          status: "review_required",
+          errorCode: "refund_after_lost_dispute",
+        });
+        expect(await shownRefundA()).toBe(settled.refundAmount);
+        provider.byId[`re_${payerA.payment_intent}`].status = "failed";
+        later(61);
+        await resumeA(admin);
+        expect((await splitItems())[0]).toMatchObject({
+          status: "review_required",
+          errorCode: "refund_after_lost_dispute",
+          providerStatus: "failed",
+        });
+        expect(await receiptA()).toBe(settled.refundAmount);
+        expect(await shownRefundA()).toBe(0);
+      });
+
+      it("R5: a share reviewed after a lost dispute shows nothing refunded once the provider reports the refund canceled", async () => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        lostResponse();
+        await resumeA(customer);
+        await refundEvent("refund.updated", "evt_r5_canceled_settled");
+        const [settled] = await splitItems();
+        expect(settled.status).toBe("succeeded");
+        await close("lost", payerA, "evt_r5_canceled_lost");
+        expect(await shownRefundA()).toBe(settled.refundAmount);
+        provider.byId[`re_${payerA.payment_intent}`].status = "canceled";
+        await refundEvent("refund.updated", "evt_r5_canceled");
+        expect((await splitItems())[0]).toMatchObject({
+          status: "review_required",
+          errorCode: "refund_after_lost_dispute",
+          providerStatus: "canceled",
+        });
+        expect(await receiptA()).toBe(settled.refundAmount);
+        expect(await shownRefundA()).toBe(0);
+        // The customer reads the same response.
+        expect(
+          responseContracts.splitCancellation
+            .parse(await getSplitRefundCancellation(71, customer))
+            .plan?.items.find(i => i.splitId === 501)?.refundedAmount
+        ).toBe(0);
+      });
+
+      it("R5: a share reviewed because the provider reversed its refund shows nothing refunded", async () => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        lostResponse();
+        await resumeA(customer);
+        await refundEvent("refund.updated", "evt_r5_reversed_settled");
+        const [settled] = await splitItems();
+        expect(settled.status).toBe("succeeded");
+        expect(await shownRefundA()).toBe(settled.refundAmount);
+        provider.byId[`re_${payerA.payment_intent}`].status = "failed";
+        await refundEvent("refund.failed", "evt_r5_reversed_failed");
+        expect((await splitItems())[0]).toMatchObject({
+          status: "review_required",
+          errorCode: "provider_reversed_refund",
+        });
+        expect(await receiptA()).toBe(settled.refundAmount);
+        expect(await shownRefundA()).toBe(0);
+      });
+
+      it.each(
+        ["webhook", "admin"].flatMap(path =>
+          ["succeeded", "failed", "canceled", "requires_action"].map(
+            status => ({ path, status })
+          )
+        )
+      )(
+        "R5: finance review refreshes pending provider evidence via $path to $status without settling",
+        async ({ path, status }) => {
+          await splitFunding();
+          await reserveSplitCancellation();
+          lostResponse();
+          await resumeA(customer);
+          await withdraw(payerA);
+          await close("lost", payerA);
+          provider.refund.status = "pending";
+          await refundEvent("refund.updated", "evt_r5_pending");
+          expect((await splitItems())[0].providerStatus).toBe("pending");
+          await expect(resumeA(customer)).rejects.toThrow("admin review");
+          provider.refund.status = status;
+          if (path === "admin") await resumeA(admin);
+          else await refundEvent("refund.updated", "evt_r5_success");
+          expect((await splitItems())[0]).toMatchObject({
+            status: "review_required",
+            errorCode: "refund_after_lost_dispute",
+            providerStatus: status,
+          });
+          const visible = responseContracts.splitCancellation.parse(
+            await getSplitRefundCancellation(71, admin)
+          );
+          expect(
+            visible.plan?.items.find(i => i.splitId === 501)?.providerStatus
+          ).toBe(status);
+          expect(
+            visible.plan?.items.find(i => i.splitId === 501)?.refundedAmount
+          ).toBe(0);
+          if (status !== "requires_action") {
+            provider.refund.status = "pending";
+            await refundEvent("refund.updated", "evt_r5_stale_pending");
+            expect((await splitItems())[0].providerStatus).toBe(status);
+          }
+          if (["failed", "canceled"].includes(status)) {
+            provider.refund.status = "succeeded";
+            await refundEvent("refund.updated", "evt_r5_stale_success");
+            expect((await splitItems())[0].providerStatus).toBe(status);
+          }
+          expect(await receiptA()).toBe(0);
+          expect(await refundLedger()).toEqual([]);
+          expect(await reviewEvents()).toHaveLength(1);
+          expect(sentTo(payerA.payment_intent)).toBe(1);
+        }
+      );
+
+      it("R5: concurrent resumes reuse the durable provider key and post one refund", async () => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        let arrived = 0;
+        let release!: () => void;
+        const barrier = new Promise<void>(resolve => {
+          release = resolve;
+        });
+        provider.beforeList = async () => {
+          if (++arrived === 2) release();
+          await barrier;
+        };
+        const commands = new Map<string, any>();
+        provider.create = vi.fn(
+          async (request: any, options: { idempotencyKey: string }) => {
+            if (!commands.has(options.idempotencyKey))
+              commands.set(options.idempotencyKey, {
+                id: "re_r5_concurrent",
+                object: "refund",
+                status: "succeeded",
+                amount: request.amount,
+                currency: "sar",
+                payment_intent: request.payment_intent,
+                charge: "ch_r5",
+                metadata: request.metadata,
+              });
+            return commands.get(options.idempotencyKey);
+          }
+        );
+        await Promise.all([resumeA(customer), resumeA(admin)]);
+        expect(provider.create).toHaveBeenCalledTimes(2);
+        expect(commands.size).toBe(1);
+        const [a] = await splitItems();
+        expect(a.status).toBe("succeeded");
+        expect(await receiptA()).toBe(a.refundAmount);
+        expect(await refundLedger()).toHaveLength(1);
+        expect(provider.create.mock.calls[0][1].idempotencyKey).toBe(
+          `split-refund:${provider.create.mock.calls[0][0].metadata.refundRequestId}`
+        );
+      });
+
+      it("R5: concurrent lost close and verified refund converge on one review without duplicate money", async () => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        lostResponse();
+        await resumeA(customer);
+        await withdraw(payerA);
+        await Promise.all([
+          close("lost", payerA, "evt_r5_parallel_loss"),
+          refundEvent("refund.updated", "evt_r5_parallel_refund"),
+        ]);
+        expect((await splitItems())[0]).toMatchObject({
+          status: "review_required",
+          errorCode: "refund_after_lost_dispute",
+        });
+        expect(await planStatus()).toBe("review_required");
+        const ledger = await refundLedger();
+        const refunded = await receiptA();
+        expect(ledger.length).toBeLessThanOrEqual(1);
+        expect(refunded).toBe(
+          ledger.length ? (await splitItems())[0].refundAmount : 0
+        );
+        await close("lost", payerA, "evt_r5_parallel_loss");
+        await refundEvent("refund.updated", "evt_r5_parallel_refund");
+        expect(await refundLedger()).toEqual(ledger);
+        expect(await receiptA()).toBe(refunded);
+        expect(await reviewEvents()).toHaveLength(1);
       });
 
       // N1 with N3: the worker flags payer A's share while the owner's call

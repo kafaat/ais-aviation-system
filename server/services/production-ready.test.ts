@@ -18,6 +18,7 @@ import { getDb, getPaymentByIdempotencyKey, createPayment } from "../db";
 import * as database from "../db";
 import { inventoryLocks } from "../../drizzle/schema";
 import { redisCacheService } from "./redis-cache.service";
+import { authServiceClient } from "./auth-service.client";
 
 // Check if database is actually reachable (not just env var set)
 let isDatabaseAvailable = false;
@@ -136,6 +137,7 @@ describe("Production-Ready Features", () => {
       async ({ httpStatus, expectedStatus, stripeStatus }) => {
         // Control the other dependencies so these assertions prove the real
         // aggregate decision, independently of native DB/Redis availability.
+        vi.spyOn(authServiceClient, "isHealthy").mockResolvedValue(true);
         const execute = vi.fn().mockResolvedValue([]);
         vi.spyOn(database, "getDb").mockReturnValue({
           execute,

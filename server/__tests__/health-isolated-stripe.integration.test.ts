@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const dependencies = vi.hoisted(() => ({
   execute: vi.fn(),
   cacheHealth: vi.fn(),
+  authHealth: vi.fn(),
   warn: vi.fn(),
   error: vi.fn(),
 }));
@@ -20,6 +21,9 @@ vi.mock("../db", () => ({
 }));
 vi.mock("../services/redis-cache.service", () => ({
   redisCacheService: { healthCheck: dependencies.cacheHealth },
+}));
+vi.mock("../services/auth-service.client", () => ({
+  authServiceClient: { isHealthy: dependencies.authHealth },
 }));
 // Health procedures have no sensitive-procedure quota. Prevent the unrelated
 // rate-limit module's cache import from opening a real Redis connection.
@@ -68,6 +72,8 @@ let unsafeRedirectRequests = 0;
 const originalHttpRequest = http.request;
 const originalHttpsRequest = https.request;
 const originalFetch = globalThis.fetch;
+const originalDateNow = Date.now.bind(Date);
+let authCacheClockOffset = 0;
 
 function localHost(value: string | null | undefined): boolean {
   return value === "127.0.0.1" || value === "localhost" || value === "[::1]";
@@ -86,7 +92,14 @@ function guardNodeRequest(args: unknown[]) {
 }
 
 beforeEach(() => {
+  // Expire the advisory auth sample between independent HTTP scenarios without
+  // replacing real network timers or elapsed-time measurements.
+  authCacheClockOffset += 10_000;
+  vi.spyOn(Date, "now").mockImplementation(
+    () => originalDateNow() + authCacheClockOffset
+  );
   dependencies.execute.mockReset().mockResolvedValue([]);
+  dependencies.authHealth.mockReset().mockResolvedValue(true);
   dependencies.cacheHealth.mockReset().mockResolvedValue({
     status: "ok",
     redis: { connected: true, latency: 1 },
@@ -441,6 +454,7 @@ describe("isolated Stripe readiness against real local HTTP", () => {
             database: dependency === "database" ? "fail" : "pass",
             stripe: "pass",
             cache: dependency === "cache" ? "fail" : "pass",
+            auth: "pass",
           },
         },
         "Readiness dependencies are not ready"
@@ -449,6 +463,58 @@ describe("isolated Stripe readiness against real local HTTP", () => {
       expect(mock.requests).toHaveLength(2);
     }
   );
+
+  it("keeps auth-only outages ready and exposes bounded cached degradation through real HTTP", async () => {
+    const mock = await serve((_request, response) =>
+      json(response, validBalance)
+    );
+    isolate(mock);
+    const anonymous = await serveHealth();
+    const admin = await serveHealth("admin");
+
+    dependencies.authHealth.mockResolvedValue(false);
+    const readyDuringAuthOutage = await fetch(
+      anonymous.url + "/api/rest/health/ready"
+    );
+    expect(readyDuringAuthOutage.status).toBe(200);
+    expect(await readyDuringAuthOutage.json()).toEqual({ ready: true });
+    expect((await fetch(anonymous.url + "/api/rest/health/live")).status).toBe(
+      200
+    );
+    const failed = await (await fetch(admin.url + "/api/rest/health")).json();
+    expect(failed).toMatchObject({
+      status: "degraded",
+      checks: {
+        auth: { status: "degraded", error: "AUTH_SERVICE_UNAVAILABLE" },
+      },
+    });
+    expect(dependencies.authHealth).toHaveBeenCalledTimes(1);
+    expect((await fetch(anonymous.url + "/api/rest/health")).status).toBe(401);
+
+    dependencies.authHealth.mockResolvedValue(true);
+    authCacheClockOffset += 2000;
+    dependencies.cacheHealth.mockResolvedValue({
+      status: "degraded",
+      redis: { connected: false },
+    });
+    expect((await fetch(anonymous.url + "/api/rest/health/ready")).status).toBe(
+      200
+    );
+    const degraded = await (await fetch(admin.url + "/api/rest/health")).json();
+    expect(degraded).toMatchObject({
+      status: "degraded",
+      checks: { auth: { status: "pass" }, cache: { status: "degraded" } },
+    });
+    expect(dependencies.authHealth).toHaveBeenCalledWith(1500);
+
+    dependencies.cacheHealth.mockResolvedValue({
+      status: "ok",
+      redis: { connected: true, latency: 1 },
+    });
+    expect(
+      (await (await fetch(admin.url + "/api/rest/health")).json()).status
+    ).toBe("healthy");
+  });
 
   it("keeps public health redacted through recovery and detailed health admin-only", async () => {
     let available = false;

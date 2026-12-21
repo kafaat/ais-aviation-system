@@ -1,4 +1,5 @@
 import { getDb } from "../db";
+import { authServiceClient } from "./auth-service.client";
 import { redisCacheService } from "./redis-cache.service";
 import { logger } from "../_core/logger";
 import {
@@ -12,7 +13,8 @@ export interface HealthStatus {
   checks: {
     database: CheckResult;
     stripe: CheckResult;
-    cache: CheckResult;
+    cache: CacheCheckResult;
+    auth: AuthCheckResult;
   };
 }
 
@@ -21,6 +23,14 @@ export interface CheckResult {
   mode?: "configuration" | "mock";
   responseTime?: number;
   error?: string;
+}
+
+export interface AuthCheckResult extends Omit<CheckResult, "status"> {
+  status: "pass" | "degraded";
+}
+
+export interface CacheCheckResult extends Omit<CheckResult, "status"> {
+  status: "pass" | "fail" | "degraded";
 }
 
 /**
@@ -183,11 +193,57 @@ export async function checkStripe(): Promise<CheckResult> {
   }
 }
 
+/** Auth readiness is bounded below the gateway probe timeout. A pass proves
+ * the auth service's readiness endpoint, not a successful user login.
+ * This advisory result never changes authorization for an application request. */
+export const AUTH_HEALTH_TIMEOUT_MS = 1500;
+export const AUTH_HEALTH_CACHE_TTL_MS = 2000;
+let authSample: { result: AuthCheckResult; sampledAt: number } | undefined;
+let authProbe: Promise<AuthCheckResult> | undefined;
+
+async function sampleAuth(): Promise<AuthCheckResult> {
+  const startTime = Date.now();
+  try {
+    const healthy = await authServiceClient.isHealthy(AUTH_HEALTH_TIMEOUT_MS);
+    return {
+      status: healthy ? "pass" : "degraded",
+      responseTime: Date.now() - startTime,
+      ...(healthy ? {} : { error: "AUTH_SERVICE_UNAVAILABLE" }),
+    };
+  } catch {
+    return {
+      status: "degraded",
+      responseTime: Date.now() - startTime,
+      error: "AUTH_SERVICE_UNAVAILABLE",
+    };
+  }
+}
+
+export async function checkAuth(): Promise<AuthCheckResult> {
+  const age = authSample ? Date.now() - authSample.sampledAt : -1;
+  if (authSample && age >= 0 && age < AUTH_HEALTH_CACHE_TTL_MS) {
+    return { ...authSample.result };
+  }
+  if (!authProbe) {
+    authProbe = sampleAuth()
+      .then(result => {
+        // Both pass and degraded samples expire from completion. Never retain
+        // a rejected promise or extend the TTL on a cache hit.
+        authSample = { result, sampledAt: Date.now() };
+        return result;
+      })
+      .finally(() => {
+        authProbe = undefined;
+      });
+  }
+  return { ...(await authProbe) };
+}
+
 /**
  * Check cache (Redis) connectivity
  * Note: Cache failures are not critical - the system can operate with memory fallback
  */
-export async function checkCache(): Promise<CheckResult> {
+export async function checkCache(): Promise<CacheCheckResult> {
   try {
     const health = await redisCacheService.healthCheck();
 
@@ -199,7 +255,7 @@ export async function checkCache(): Promise<CheckResult> {
     } else if (health.status === "degraded") {
       // Degraded means Redis is down but memory fallback is working
       return {
-        status: "pass",
+        status: "degraded",
         error: "Redis unavailable, using memory fallback",
       };
     } else {
@@ -220,24 +276,28 @@ export async function checkCache(): Promise<CheckResult> {
  * Perform all health checks
  */
 export async function performHealthChecks(): Promise<HealthStatus> {
-  const [database, stripe, cache] = await Promise.all([
+  const [database, stripe, cache, auth] = await Promise.all([
     checkDatabase(),
     checkStripe(),
     checkCache(),
+    checkAuth(),
   ]);
 
   // Determine overall health status
-  // - healthy: all critical services (database, stripe) are up
-  // - degraded: critical services up but cache is down (can still function)
-  // - unhealthy: any critical service is down
+  // A working memory cache is degraded but usable. Complete cache failure or
+  // an unavailable critical dependency must not advertise readiness. Auth is
+  // advisory: its own protected requests fail normally while other API work
+  // remains reachable during an auth-only outage.
   const criticalHealthy =
-    database.status === "pass" && stripe.status === "pass";
-  const cacheHealthy = cache.status === "pass";
+    database.status === "pass" &&
+    stripe.status === "pass" &&
+    cache.status !== "fail";
+  const optionalHealthy = cache.status === "pass" && auth.status === "pass";
 
   let status: "healthy" | "unhealthy" | "degraded";
-  if (criticalHealthy && cacheHealthy) {
+  if (criticalHealthy && optionalHealthy) {
     status = "healthy";
-  } else if (criticalHealthy && !cacheHealthy) {
+  } else if (criticalHealthy && !optionalHealthy) {
     status = "degraded";
   } else {
     status = "unhealthy";
@@ -250,6 +310,7 @@ export async function performHealthChecks(): Promise<HealthStatus> {
       database,
       stripe,
       cache,
+      auth,
     },
   };
 }
@@ -265,15 +326,21 @@ export async function isReady(): Promise<boolean> {
     database: health.checks.database.status,
     stripe: health.checks.stripe.status,
     cache: health.checks.cache.status,
+    auth: health.checks.auth.status,
   };
   const state = JSON.stringify(dependencies);
   if (health.status !== "healthy" && state !== lastReadinessState) {
     // Operator logs identify the failed dependency without credentials, raw
     // driver errors, or a public expansion of the readiness response.
-    logger.warn({ dependencies }, "Readiness dependencies are not ready");
+    logger.warn(
+      { dependencies },
+      health.status === "degraded"
+        ? "Readiness dependencies are degraded"
+        : "Readiness dependencies are not ready"
+    );
   }
   lastReadinessState = state;
-  return health.status === "healthy";
+  return health.status !== "unhealthy";
 }
 
 /**

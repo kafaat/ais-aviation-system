@@ -46,14 +46,7 @@ beforeEach(() => {
 describe("analytics reporting data boundaries", () => {
   it("counts capacity once per flight and includes authoritative onward segments", async () => {
     // MySQL aggregates may be strings. Two sold flights: 80 passengers / 300 seats.
-    state.rows.push(
-      [["4", "100"]],
-      [["4", "1"]],
-      [
-        ["100", "30"],
-        ["200", "50"],
-      ]
-    );
+    state.rows.push([["4", "100", "1"]], [["300", "80"]]);
     const result = await getKPIMetrics(startDate);
     expect(result).toMatchObject({
       totalBookings: 4,
@@ -66,7 +59,7 @@ describe("analytics reporting data boundaries", () => {
       expect(query.sql).toContain("`bookings`.`createdAt` >= ?");
       expect(query.params).toHaveLength(1);
     }
-    const occupancy = state.queries[2].sql;
+    const occupancy = state.queries[1].sql;
     expect(occupancy).toContain("from `flights` inner join `bookings`");
     expect(occupancy).toContain("group by `flights`.`id`");
     expect(occupancy).not.toContain("SUM(`flights`.`economySeats`");
@@ -107,7 +100,7 @@ describe("analytics reporting data boundaries", () => {
   });
 
   it("uses active funded items and the same booking cohort in ancillary ratios", async () => {
-    state.rows.push([["10000", "4"]], [["4"]], [["2"]]);
+    state.rows.push([["10000", "4", "2"]], [["4"]]);
     expect(await getAncillaryMetrics(startDate, endDate)).toEqual({
       totalAncillaryRevenue: 10000,
       totalAncillariesSold: 4,
@@ -119,7 +112,7 @@ describe("analytics reporting data boundaries", () => {
       expect(query.sql).toContain("`bookings`.`createdAt` <= ?");
       expect(query.sql).not.toContain("`booking_ancillaries`.`createdAt`");
     }
-    for (const query of [state.queries[0], state.queries[2]]) {
+    for (const query of [state.queries[0]]) {
       expect(query.sql).toContain("inner join `bookings`");
       expect(query.sql).toContain(
         "`booking_ancillaries`.`fundedAt` is not null"

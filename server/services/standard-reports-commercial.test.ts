@@ -26,6 +26,7 @@ import {
   paymentHistory,
   payments,
   ticketCoupons,
+  ticketCouponHistory,
   users,
 } from "../../drizzle/schema";
 import {
@@ -78,6 +79,7 @@ const tables = [
   paymentHistory,
   payments,
   ticketCoupons,
+  ticketCouponHistory,
   users,
   operationalMessageRoutes,
   operationalMessageTransmissions,
@@ -1142,6 +1144,144 @@ describe("unified local PNR snapshots and timelines", () => {
 });
 
 describe("product purchase detail and generated messages", () => {
+  it("recovers sale currency from the unique purchase component, never from the mutable catalog", async () => {
+    booking(1);
+    insert(ancillaryServices, {
+      id: 1,
+      code: "BAG",
+      name: "Bag",
+      category: "baggage",
+      currency: "USD",
+    });
+    insert(bookingAncillaries, {
+      id: 1,
+      bookingId: 1,
+      ancillaryServiceId: 1,
+      quantity: 1,
+      unitPrice: 1000,
+      totalPrice: 1000,
+      fundedAt: "2030-01-02 12:00:00",
+      createdAt: "2030-01-01 12:00:00",
+      status: "refunded",
+    });
+    insert(bookingFareComponents, {
+      id: 501,
+      bookingId: 1,
+      tenantId: 101,
+      passengerId: null,
+      bookingSegmentId: null,
+      flightId: 10,
+      componentType: "ancillary",
+      source: "ancillary_catalog",
+      sourceReference: "1",
+      amount: 1000,
+      currency: "SAR",
+      createdAt: "2030-01-01 12:00:00",
+      reversedAt: "2030-01-02 13:00:00",
+    });
+    const result = await run(63, day);
+    expect(result.rows[0]).toMatchObject({
+      saleCurrency: "SAR",
+      catalogCurrency: "USD",
+      sourceComponentId: 501,
+      valueSourceState: "matched",
+      status: "refunded",
+    });
+    const pnr = await run(59, { bookingReference: "B00001" });
+    expect(
+      pnr.rows.find(row => row.recordType === "ancillary_purchase")
+    ).toMatchObject({ currency: "SAR", sourceComponentId: 501 });
+  });
+
+  it("keeps missing, duplicate and mismatched purchase value sources explicitly unresolved", async () => {
+    booking(1);
+    booking(2, 202);
+    insert(ancillaryServices, {
+      id: 1,
+      code: "BAG",
+      name: "Bag",
+      category: "baggage",
+      currency: "SAR",
+    });
+    for (let id = 1; id <= 4; id++)
+      insert(bookingAncillaries, {
+        id,
+        bookingId: 1,
+        ancillaryServiceId: 1,
+        quantity: 1,
+        unitPrice: 1000,
+        totalPrice: 1000,
+        fundedAt: "2030-01-02 12:00:00",
+        createdAt: "2030-01-01 12:00:00",
+        status: "active",
+      });
+    for (const [id, reference, amount, tenantId, bookingId] of [
+      [501, "2", 1000, 101, 1],
+      [502, "2", 1000, 101, 1],
+      [503, "3", 999, 101, 1],
+      [504, "4", 1000, 202, 2],
+    ] as const)
+      insert(bookingFareComponents, {
+        id,
+        bookingId,
+        tenantId,
+        passengerId: null,
+        bookingSegmentId: null,
+        flightId: bookingId === 1 ? 10 : 20,
+        componentType: "ancillary",
+        source: "ancillary_catalog",
+        sourceReference: reference,
+        amount,
+        currency: "SAR",
+        createdAt: "2030-01-01 12:00:00",
+      });
+    const result = await run(63, day);
+    expect(
+      result.rows.map(row => [
+        row.purchaseId,
+        row.saleCurrency,
+        row.sourceComponentId,
+        row.valueSourceState,
+      ])
+    ).toEqual([
+      [1, null, null, "missing_source"],
+      [2, null, null, "ambiguous_source"],
+      [3, null, null, "inconsistent_source"],
+      [4, null, null, "missing_source"],
+    ]);
+  });
+
+  it("excludes a product purchase assigned to a different booking's passenger even for global staff", async () => {
+    booking(1);
+    booking(2, 202);
+    insert(passengers, {
+      id: 8,
+      bookingId: 2,
+      tenantId: 202,
+      firstName: "Foreign",
+      lastName: "Passenger",
+    });
+    insert(ancillaryServices, {
+      id: 1,
+      code: "BAG",
+      name: "Bag",
+      category: "baggage",
+      currency: "SAR",
+    });
+    insert(bookingAncillaries, {
+      id: 1,
+      bookingId: 1,
+      passengerId: 8,
+      ancillaryServiceId: 1,
+      totalPrice: 1000,
+      fundedAt: "2030-01-02 12:00:00",
+      createdAt: "2030-01-01 12:00:00",
+      status: "active",
+    });
+    expect((await run(63, day)).rows).toEqual([]);
+    expect((await run(63, day, globalScope)).rows).toEqual([]);
+  });
+
   it("lists all funded products by funding date, retaining cancellations and explicit missing currency snapshots", async () => {
     booking(1, 101, { createdAt: "2029-01-01 00:00:00" });
     booking(2, 202);

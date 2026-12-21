@@ -25,6 +25,26 @@ interface Index {
   isUnique?: boolean;
   using?: string;
 }
+interface SnapshotForeignKey {
+  name: string;
+  tableFrom: string;
+  columnsFrom: string[];
+  tableTo: string;
+  columnsTo: string[];
+  onDelete?: string;
+  onUpdate?: string;
+}
+interface ForeignKeyContract {
+  columns: string[];
+  referencedTable: string;
+  referencedColumns: string[];
+  onDelete: string;
+  onUpdate: string;
+}
+interface CheckContract {
+  expression: string;
+  enforced: boolean;
+}
 export interface Snapshot {
   id: string;
   prevId: string;
@@ -40,8 +60,8 @@ export interface Snapshot {
       indexes: Record<string, Index>;
       compositePrimaryKeys: Record<string, Index>;
       uniqueConstraints: Record<string, Index>;
-      foreignKeys: Record<string, unknown>;
-      checkConstraint?: Record<string, unknown>;
+      foreignKeys: Record<string, SnapshotForeignKey>;
+      checkConstraint?: Record<string, { name: string; value: string }>;
     }
   >;
 }
@@ -55,6 +75,8 @@ export interface Migration {
 }
 export interface TableContract {
   triggers?: Record<string, Trigger>;
+  foreignKeys?: Record<string, ForeignKeyContract>;
+  checks?: Record<string, CheckContract>;
   columns: Record<
     string,
     {
@@ -163,6 +185,67 @@ function normalizeDefault(
   return result;
 }
 
+function normalizeReferenceAction(action = "NO ACTION"): string {
+  const normalized = action.trim().replace(/\s+/g, " ").toUpperCase();
+  // Only InnoDB contracts are accepted. Its NO ACTION and omitted actions
+  // have the same immediate restriction as RESTRICT (no deferred checks).
+  if (normalized === "NO ACTION") return "RESTRICT";
+  if (["RESTRICT", "CASCADE", "SET NULL"].includes(normalized))
+    return normalized;
+  throw new Error(`UNSUPPORTED_REFERENCE_ACTION: ${action}`);
+}
+
+function normalizeCheckExpression(expression: string, table: string): string {
+  if (typeof expression !== "string" || !expression.trim())
+    throw new Error(`UNSUPPORTED_CHECK_EXPRESSION: ${table}`);
+  // Tokenize without changing quoted values. Drizzle qualifies local column
+  // names and MySQL adds outer parentheses; neither changes the condition.
+  // Other rewrites remain visible as drift, rather than assuming equivalence.
+  const tokens =
+    expression.match(
+      /'(?:''|\\[\s\S]|[^'\\])*'|"(?:""|\\[\s\S]|[^"\\])*"|`(?:``|[^`])*`|[\p{L}\p{N}_$]+(?:\.[0-9]+)?|<=>|->>|->|<=|>=|<>|!=|&&|\|\||<<|>>|[^\s]/gu
+    ) ?? [];
+  if (tokens.some(token => ["'", '"', "`", ";", "#"].includes(token)))
+    throw new Error(`UNSUPPORTED_CHECK_EXPRESSION: ${table}`);
+  let normalized: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    if (
+      (tokens[i] === table || tokens[i] === quoteIdentifier(table)) &&
+      tokens[i + 1] === "." &&
+      /^(?:`(?:``|[^`])+`|[\p{L}_$][\p{L}\p{N}_$]*)$/u.test(tokens[i + 2] ?? "")
+    ) {
+      i += 1;
+      continue;
+    }
+    if (
+      (tokens[i] === "/" && tokens[i + 1] === "*") ||
+      (tokens[i] === "-" && tokens[i + 1] === "-")
+    )
+      throw new Error(`UNSUPPORTED_CHECK_EXPRESSION: ${table}`);
+    normalized.push(tokens[i]);
+  }
+  let depth = 0;
+  for (const token of normalized) {
+    if (token === "(") depth++;
+    if (token === ")") depth--;
+    if (depth < 0) throw new Error(`UNSUPPORTED_CHECK_EXPRESSION: ${table}`);
+  }
+  if (depth) throw new Error(`UNSUPPORTED_CHECK_EXPRESSION: ${table}`);
+  while (normalized[0] === "(" && normalized.at(-1) === ")") {
+    depth = 0;
+    const wrapsAll = normalized.every((token, index) => {
+      if (token === "(") depth++;
+      if (token === ")") depth--;
+      return depth > 0 || index === normalized.length - 1;
+    });
+    if (!wrapsAll) break;
+    normalized = normalized.slice(1, -1);
+  }
+  if (!normalized.length)
+    throw new Error(`UNSUPPORTED_CHECK_EXPRESSION: ${table}`);
+  return normalized.join(" ");
+}
+
 export function snapshotContract(snapshot: Snapshot): Contract {
   if (Object.keys(snapshot.views ?? {}).length)
     throw new Error(
@@ -170,14 +253,6 @@ export function snapshotContract(snapshot: Snapshot): Contract {
     );
   const result: Contract = {};
   for (const [name, table] of Object.entries(snapshot.tables)) {
-    if (
-      Object.keys(table.foreignKeys ?? {}).length ||
-      Object.keys(table.checkConstraint ?? {}).length
-    ) {
-      throw new Error(
-        `UNSUPPORTED_CONTRACT: foreign/check constraints on ${name}`
-      );
-    }
     const out: TableContract = { columns: {}, indexes: {} };
     for (const [key, c] of Object.entries(table.columns)) {
       if (c.generated)
@@ -212,6 +287,50 @@ export function snapshotContract(snapshot: Snapshot): Contract {
         unique: true,
         using: "BTREE",
       };
+    for (const [key, fk] of Object.entries(table.foreignKeys ?? {}).sort()) {
+      const referenced = snapshot.tables[fk.tableTo];
+      if (
+        fk.name !== key ||
+        fk.tableFrom !== name ||
+        !referenced ||
+        !Array.isArray(fk.columnsFrom) ||
+        !Array.isArray(fk.columnsTo) ||
+        !fk.columnsFrom.length ||
+        fk.columnsFrom.length !== fk.columnsTo.length ||
+        new Set(fk.columnsFrom).size !== fk.columnsFrom.length ||
+        new Set(fk.columnsTo).size !== fk.columnsTo.length ||
+        !fk.columnsFrom.every(
+          column =>
+            typeof column === "string" && Object.hasOwn(table.columns, column)
+        ) ||
+        !fk.columnsTo.every(
+          column =>
+            typeof column === "string" &&
+            Object.hasOwn(referenced.columns, column)
+        )
+      )
+        throw new Error(`UNSUPPORTED_SNAPSHOT_FOREIGN_KEY: ${name}.${key}`);
+      (out.foreignKeys ??= {})[key] = {
+        columns: [...fk.columnsFrom],
+        referencedTable: fk.tableTo,
+        referencedColumns: [...fk.columnsTo],
+        onDelete: normalizeReferenceAction(fk.onDelete),
+        onUpdate: normalizeReferenceAction(fk.onUpdate),
+      };
+    }
+    for (const [key, check] of Object.entries(
+      table.checkConstraint ?? {}
+    ).sort()) {
+      if (check.name !== key)
+        throw new Error(`UNSUPPORTED_SNAPSHOT_CHECK: ${name}.${key}`);
+      (out.checks ??= {})[key] = {
+        expression: normalizeCheckExpression(check.value, name),
+        // Drizzle's MySQL snapshot does not express NOT ENFORCED. Always
+        // compare this with TABLE_CONSTRAINTS.ENFORCED so disabling a check
+        // cannot be accepted just because its name/expression still match.
+        enforced: true,
+      };
+    }
     result[name] = out;
   }
   for (const [name, trigger] of Object.entries(snapshot.triggers ?? {})) {
@@ -300,12 +419,67 @@ export async function readDatabaseContract(
     };
   }
   const [constraints] = await connection.query<RowDataPacket[]>(
-    "SELECT TABLE_NAME, CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_TYPE IN ('FOREIGN KEY', 'CHECK')"
+    "SELECT tc.TABLE_NAME, tc.CONSTRAINT_NAME, tc.CONSTRAINT_TYPE, tc.ENFORCED, kcu.COLUMN_NAME, kcu.ORDINAL_POSITION, (kcu.REFERENCED_TABLE_SCHEMA = DATABASE()) AS REFERENCED_SAME_SCHEMA, kcu.REFERENCED_TABLE_NAME, kcu.REFERENCED_COLUMN_NAME, rc.DELETE_RULE, rc.UPDATE_RULE, rc.MATCH_OPTION, cc.CHECK_CLAUSE FROM information_schema.TABLE_CONSTRAINTS tc LEFT JOIN information_schema.KEY_COLUMN_USAGE kcu ON tc.CONSTRAINT_TYPE = 'FOREIGN KEY' AND kcu.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND kcu.TABLE_SCHEMA = tc.TABLE_SCHEMA AND kcu.TABLE_NAME = tc.TABLE_NAME AND kcu.CONSTRAINT_NAME = tc.CONSTRAINT_NAME LEFT JOIN information_schema.REFERENTIAL_CONSTRAINTS rc ON tc.CONSTRAINT_TYPE = 'FOREIGN KEY' AND rc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND rc.TABLE_NAME = tc.TABLE_NAME AND rc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME LEFT JOIN information_schema.CHECK_CONSTRAINTS cc ON tc.CONSTRAINT_TYPE = 'CHECK' AND cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME WHERE tc.CONSTRAINT_SCHEMA = DATABASE() AND tc.CONSTRAINT_TYPE IN ('FOREIGN KEY', 'CHECK') ORDER BY tc.TABLE_NAME, tc.CONSTRAINT_NAME, kcu.ORDINAL_POSITION"
   );
-  if (constraints.length)
-    throw new Error(
-      `UNSUPPORTED_DATABASE_CONSTRAINT: ${constraints.map(c => `${c.TABLE_NAME}.${c.CONSTRAINT_NAME}`).join(",")}`
-    );
+  constraints.sort((a, b) => {
+    for (const key of ["TABLE_NAME", "CONSTRAINT_NAME"])
+      if (a[key] !== b[key]) return a[key] < b[key] ? -1 : 1;
+    return Number(a.ORDINAL_POSITION) - Number(b.ORDINAL_POSITION);
+  });
+  for (const row of constraints) {
+    const table = result[row.TABLE_NAME];
+    const identity = `${row.TABLE_NAME}.${row.CONSTRAINT_NAME}`;
+    if (!table || !row.CONSTRAINT_NAME)
+      throw new Error(`UNSUPPORTED_DATABASE_CONSTRAINT: ${identity}`);
+    if (row.CONSTRAINT_TYPE === "CHECK") {
+      if (
+        typeof row.CHECK_CLAUSE !== "string" ||
+        !["YES", "NO"].includes(row.ENFORCED) ||
+        table.checks?.[row.CONSTRAINT_NAME]
+      )
+        throw new Error(`UNSUPPORTED_DATABASE_CHECK: ${identity}`);
+      (table.checks ??= {})[row.CONSTRAINT_NAME] = {
+        expression: normalizeCheckExpression(row.CHECK_CLAUSE, row.TABLE_NAME),
+        enforced: row.ENFORCED === "YES",
+      };
+      continue;
+    }
+    const referenced = result[row.REFERENCED_TABLE_NAME];
+    if (
+      row.CONSTRAINT_TYPE !== "FOREIGN KEY" ||
+      row.ENFORCED !== "YES" ||
+      row.MATCH_OPTION !== "NONE" ||
+      Number(row.REFERENCED_SAME_SCHEMA) !== 1 ||
+      !referenced ||
+      typeof row.COLUMN_NAME !== "string" ||
+      typeof row.REFERENCED_COLUMN_NAME !== "string" ||
+      !Object.hasOwn(table.columns, row.COLUMN_NAME) ||
+      !Object.hasOwn(referenced.columns, row.REFERENCED_COLUMN_NAME) ||
+      typeof row.DELETE_RULE !== "string" ||
+      typeof row.UPDATE_RULE !== "string"
+    )
+      throw new Error(`UNSUPPORTED_DATABASE_FOREIGN_KEY: ${identity}`);
+    const onDelete = normalizeReferenceAction(row.DELETE_RULE);
+    const onUpdate = normalizeReferenceAction(row.UPDATE_RULE);
+    const fk = ((table.foreignKeys ??= {})[row.CONSTRAINT_NAME] ??= {
+      columns: [],
+      referencedTable: row.REFERENCED_TABLE_NAME,
+      referencedColumns: [],
+      onDelete,
+      onUpdate,
+    });
+    if (
+      Number(row.ORDINAL_POSITION) !== fk.columns.length + 1 ||
+      fk.referencedTable !== row.REFERENCED_TABLE_NAME ||
+      fk.onDelete !== onDelete ||
+      fk.onUpdate !== onUpdate ||
+      fk.columns.includes(row.COLUMN_NAME) ||
+      fk.referencedColumns.includes(row.REFERENCED_COLUMN_NAME)
+    )
+      throw new Error(`UNSUPPORTED_DATABASE_FOREIGN_KEY: ${identity}`);
+    fk.columns.push(row.COLUMN_NAME);
+    fk.referencedColumns.push(row.REFERENCED_COLUMN_NAME);
+  }
   return result;
 }
 
@@ -367,6 +541,24 @@ export async function assertDataCompatible(
   before: Contract,
   after: Contract
 ): Promise<void> {
+  // Reading existing constraints is distinct from approving new enforcement.
+  // Preserve the previous fail-closed migration boundary until legacy orphan/
+  // tenant data audits, deletion policy and native migration receipts exist.
+  // Cover new tables and removals too; do this before any data-guard query.
+  for (const table of new Set([
+    ...Object.keys(before),
+    ...Object.keys(after),
+  ])) {
+    for (const kind of ["foreignKeys", "checks"] as const) {
+      if (
+        differences(before[table]?.[kind] ?? {}, after[table]?.[kind] ?? {})
+          .length
+      )
+        throw new Error(
+          `MIGRATION_CONSTRAINT_REVIEW_REQUIRED: ${table}.${kind}; constraint changes require a separate reviewed migration`
+        );
+    }
+  }
   for (const [table, old] of Object.entries(before)) {
     const target = after[table];
     if (!target)

@@ -56,6 +56,11 @@ import { DISPLAY_CURRENCIES } from "../../shared/ibe-search";
 import { SUPPORTED_CURRENCIES } from "./currency/currency.service";
 import { getRoleCapabilities, getRoleDisplayName } from "./rbac.service";
 import { SMS_TEMPLATES } from "./sms.service";
+import { readAncillaryValueSources } from "./standard-report-ancillary-source";
+import {
+  COUPON_HISTORY_NOTE,
+  readCouponHistory,
+} from "./standard-report-coupon-history";
 import {
   dateColumn,
   numberColumn,
@@ -269,7 +274,7 @@ export const commercialReportDefinitions: StandardReportDefinition[] = [
     "Every funded ancillary purchase, by its recorded funding time, including product, booking, quantity, snapshot prices and current cancellation/refund state.",
     [...dates, "bookingReference", "status"],
     [
-      "Rows are funded purchases, including authorized no-charge purchases. Product-level cash collections and net refund allocation are not independently recorded. Historic rows without funding evidence are excluded; sale-currency snapshots are unavailable and catalog currency is labelled separately.",
+      "Rows are funded purchases, including authorized no-charge purchases. Product-level cash collections and net refund allocation are not independently recorded. Historic rows without funding evidence are excluded. Sale currency is recovered only from a unique, matching purchase fare component; missing or conflicting sources remain unknown. Current catalog currency is labelled separately.",
     ]
   ),
   definition(
@@ -1019,13 +1024,16 @@ const detailColumns = [
   numberColumn("amountMinor", "Amount (minor units)"),
   textColumn("amountMajor", "Ledger amount (exact major units)"),
   textColumn("currency", "Currency"),
+  numberColumn("sourceComponentId", "Purchase value source component ID"),
+  textColumn("valueSourceState", "Purchase value source state"),
   textColumn("paymentMethod", "Payment method"),
 ];
 
 async function bookingTimeline(
   db: Reader,
   bookingRows: Awaited<ReturnType<typeof matchingBookings>>,
-  filters: StandardReportFilters
+  filters: StandardReportFilters,
+  scope: StandardReportScope
 ) {
   if (!bookingRows.length) return [];
   const ids = bookingRows.map(row => row.bookingId);
@@ -1194,6 +1202,20 @@ async function bookingTimeline(
   );
   ensureCapacity(result);
   const references = new Map(bookingRows.map(row => [row.bookingId, row]));
+  const couponHistory = await readCouponHistory(db, scope, filters, {
+    bookingIds: ids,
+  });
+  result.push(
+    ...couponHistory.map(row => ({
+      ...row,
+      recordId: row.historyEventId,
+      recordType: "coupon_state_event",
+      source: "ticket_coupon_history",
+      occurredAt: row.observedAt,
+      documentNumber: row.ticketNumber,
+    }))
+  );
+  ensureCapacity(result);
   return result
     .map<Row>(row => ({
       ...row,
@@ -1221,9 +1243,10 @@ async function pnrReport(
   if (id === 60)
     return reportTable(
       detailColumns,
-      await bookingTimeline(db, bookingRows, filters),
+      await bookingTimeline(db, bookingRows, filters, scope),
       [
         "Each row is an event from its named source. A servicing row is dated when its request was created; its current status is not presented as a historically timestamped completion.",
+        COUPON_HISTORY_NOTE,
       ]
     );
   if (!bookingRows.length) return reportTable(detailColumns, []);
@@ -1466,6 +1489,7 @@ async function pnrReport(
       recordId: bookingAncillaries.id,
       bookingId: bookingAncillaries.bookingId,
       passengerId: bookingAncillaries.passengerId,
+      segmentId: bookingAncillaries.segmentId,
       name: ancillaryServices.name,
       quantity: bookingAncillaries.quantity,
       amountMinor: bookingAncillaries.totalPrice,
@@ -1486,16 +1510,31 @@ async function pnrReport(
     )
     .orderBy(asc(bookingAncillaries.bookingId), asc(bookingAncillaries.id))
     .limit(LIMIT);
+  const ancillarySources = await readAncillaryValueSources(
+    db,
+    ancillaryRows.map(row => ({
+      id: row.recordId,
+      bookingId: row.bookingId,
+      passengerId: row.passengerId,
+      segmentId: row.segmentId,
+      totalPriceMinor: row.amountMinor,
+    }))
+  );
   result.push(
     ...ancillaryRows.map(row => ({
       ...row,
       recordType: "ancillary_purchase",
       source: "booking_ancillaries",
-      currency: null,
+      currency: ancillarySources.get(row.recordId)?.saleCurrency ?? null,
+      sourceComponentId:
+        ancillarySources.get(row.recordId)?.sourceComponentId ?? null,
+      valueSourceState:
+        ancillarySources.get(row.recordId)?.valueSourceState ??
+        "missing_source",
     }))
   );
   ensureCapacity(result);
-  result.push(...(await bookingTimeline(db, bookingRows, {})));
+  result.push(...(await bookingTimeline(db, bookingRows, {}, scope)));
   const references = new Map(bookingRows.map(row => [row.bookingId, row]));
   return reportTable(
     detailColumns,
@@ -1508,7 +1547,8 @@ async function pnrReport(
       "Record types prevent passenger/sector/payment joins from multiplying monetary rows. Segment quantity denotes segment order; booking quantity denotes declared passengers.",
       "Children are included only through their owning booking. Nullable legacy tenant fields inherit that booking's ownership; explicit tenant or passenger/booking conflicts are excluded even in a global report.",
       "Fare components retain their recorded component codes and reversal state; they are not an approved tax-code registry. Local coupon state is not external carrier acceptance.",
-      "Ancillary currency is unknown where the purchase did not capture it; current catalog currency is not retroactively substituted. No booking total is apportioned across passengers or sectors without recorded allocation.",
+      "Ancillary currency comes only from a unique, amount- and owner-matched ancillary_catalog fare component. Missing, conflicting or ambiguous sources remain unknown; current catalog currency is not substituted. No booking total is apportioned across passengers or sectors without recorded allocation.",
+      COUPON_HISTORY_NOTE,
     ]
   );
 }
@@ -1548,6 +1588,8 @@ async function productSales(
     .select({
       purchaseId: bookingAncillaries.id,
       bookingId: bookings.id,
+      passengerId: bookingAncillaries.passengerId,
+      segmentId: bookingAncillaries.segmentId,
       bookingReference: bookings.bookingReference,
       pnr: bookings.pnr,
       productId: ancillaryServices.id,
@@ -1572,6 +1614,7 @@ async function productSales(
     .where(
       and(
         tenantCondition(bookings.tenantId, scope),
+        ownedOptionalPassenger(db, bookingAncillaries.passengerId),
         sql`${bookingAncillaries.fundedAt} IS NOT NULL`,
         ...periodConditions(bookingAncillaries.fundedAt, filters),
         status ? eq(bookingAncillaries.status, status) : undefined,
@@ -1585,6 +1628,16 @@ async function productSales(
     )
     .orderBy(asc(bookingAncillaries.fundedAt), asc(bookingAncillaries.id))
     .limit(LIMIT);
+  const sources = await readAncillaryValueSources(
+    db,
+    rows.map(row => ({
+      id: row.purchaseId,
+      bookingId: row.bookingId,
+      passengerId: row.passengerId,
+      segmentId: row.segmentId,
+      totalPriceMinor: row.totalPriceMinor,
+    }))
+  );
   return reportTable(
     [
       numberColumn("purchaseId", "Purchase ID"),
@@ -1598,7 +1651,9 @@ async function productSales(
       numberColumn("quantity", "Quantity"),
       numberColumn("unitPriceMinor", "Unit price snapshot (minor units)"),
       numberColumn("totalPriceMinor", "Total price snapshot (minor units)"),
-      textColumn("saleCurrency", "Sale currency snapshot (unrecorded)"),
+      textColumn("saleCurrency", "Sale currency from recorded component"),
+      numberColumn("sourceComponentId", "Purchase value source component ID"),
+      textColumn("valueSourceState", "Purchase value source state"),
       textColumn("catalogCurrency", "Current catalog currency"),
       textColumn("fundingKind", "Recorded funding kind"),
       textColumn("status", "Current purchase state"),
@@ -1607,12 +1662,13 @@ async function productSales(
     ],
     rows.map(({ fundingReference, ...row }) => ({
       ...row,
-      saleCurrency: null,
+      ...sources.get(row.purchaseId),
       fundingKind: recordedFundingKind(fundingReference),
     })),
     [
       "The date range is based on fundedAt, not booking creation. Cancelled and refunded purchases remain visible unless a status filter is selected.",
       "No payment-intent IDs, funding payloads, product-level net revenue or inferred refund amounts are exported.",
+      "Sale currency requires one matching ancillary_catalog component for this purchase, amount, booking, passenger and sector. Its source ID is included; missing, ambiguous or conflicting sources remain unknown. Reversals retain the original sale snapshot and do not establish an item-level refund allocation.",
     ]
   );
 }
