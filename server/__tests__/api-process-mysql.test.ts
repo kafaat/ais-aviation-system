@@ -463,7 +463,8 @@ nativeDescribe.sequential(
                     JSON.stringify({
                       database: "pass",
                       stripe: "fail",
-                      cache: "pass",
+                      cache: "degraded",
+                      auth: "pass",
                     })
               )
             )
@@ -505,7 +506,8 @@ nativeDescribe.sequential(
                 dependencies: {
                   database: "pass",
                   stripe: "fail",
-                  cache: "pass",
+                  cache: "degraded",
+                  auth: "pass",
                 },
               })
             );
