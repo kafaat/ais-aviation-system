@@ -102,45 +102,41 @@ export async function getKPIMetrics(
     .select({
       totalBookings: sql<number>`COUNT(*)`,
       totalPassengers: sql<number>`SUM(${bookings.numberOfPassengers})`,
-    })
-    .from(bookings)
-    .where(dateFilter);
-
-  // Cancellation rate
-  const [cancellationStats] = await db
-    .select({
-      totalBookings: sql<number>`COUNT(*)`,
       cancelledBookings: sql<number>`SUM(CASE WHEN ${bookings.status} = 'cancelled' THEN 1 ELSE 0 END)`,
     })
     .from(bookings)
     .where(dateFilter);
 
   const cancellationRate =
-    cancellationStats.totalBookings > 0
-      ? (cancellationStats.cancelledBookings /
-          cancellationStats.totalBookings) *
-        100
+    bookingStats.totalBookings > 0
+      ? (bookingStats.cancelledBookings / bookingStats.totalBookings) * 100
       : 0;
 
   // Capacity is counted once per flight with confirmed/completed bookings in
   // the selected cohort; authoritative segments also include onward flights.
-  const occupancyRows = await db
+  const flightOccupancy = db
     .select({
-      totalSeats: sql<number>`${flights.economySeats} + ${flights.businessSeats}`,
-      bookedSeats: sql<number>`SUM(${bookings.numberOfPassengers})`,
+      totalSeats:
+        sql<number>`${flights.economySeats} + ${flights.businessSeats}`.as(
+          "total_seats"
+        ),
+      bookedSeats: sql<number>`SUM(${bookings.numberOfPassengers})`.as(
+        "booked_seats"
+      ),
     })
     .from(flights)
     .innerJoin(bookings, soldFlightBookingCondition())
     .where(dateFilter)
-    .groupBy(flights.id, flights.economySeats, flights.businessSeats);
-
-  const occupancyStats = occupancyRows.reduce(
-    (total, row) => ({
-      totalSeats: total.totalSeats + Number(row.totalSeats || 0),
-      bookedSeats: total.bookedSeats + Number(row.bookedSeats || 0),
-    }),
-    { totalSeats: 0, bookedSeats: 0 }
-  );
+    .groupBy(flights.id, flights.economySeats, flights.businessSeats)
+    .as("flight_occupancy");
+  // Keep the all-time query's transferred result bounded too: each flight
+  // contributes capacity once inside the subquery, then SQL returns one row.
+  const [occupancyStats] = await db
+    .select({
+      totalSeats: sql<number>`COALESCE(SUM(${flightOccupancy.totalSeats}), 0)`,
+      bookedSeats: sql<number>`COALESCE(SUM(${flightOccupancy.bookedSeats}), 0)`,
+    })
+    .from(flightOccupancy);
 
   const averageOccupancyRate =
     occupancyStats.totalSeats > 0
@@ -346,6 +342,7 @@ export async function getAncillaryMetrics(
     .select({
       totalRevenue: sql<number>`COALESCE(SUM(${bookingAncillaries.totalPrice}), 0)`,
       totalQuantity: sql<number>`COALESCE(SUM(${bookingAncillaries.quantity}), 0)`,
+      bookingsWithAncillaries: sql<number>`COUNT(DISTINCT ${bookingAncillaries.bookingId})`,
     })
     .from(bookingAncillaries)
     .innerJoin(bookings, eq(bookingAncillaries.bookingId, bookings.id))
@@ -361,18 +358,9 @@ export async function getAncillaryMetrics(
     .from(bookings)
     .where(bookingDateFilter);
 
-  // Bookings with ancillaries
-  const [attachmentStats] = await db
-    .select({
-      bookingsWithAncillaries: sql<number>`COUNT(DISTINCT ${bookingAncillaries.bookingId})`,
-    })
-    .from(bookingAncillaries)
-    .innerJoin(bookings, eq(bookingAncillaries.bookingId, bookings.id))
-    .where(fundedAncillaryCondition(period));
-
   const attachmentRate =
     bookingStats.totalBookings > 0
-      ? (attachmentStats.bookingsWithAncillaries / bookingStats.totalBookings) *
+      ? (ancillaryStats.bookingsWithAncillaries / bookingStats.totalBookings) *
         100
       : 0;
 
