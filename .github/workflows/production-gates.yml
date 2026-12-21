@@ -114,6 +114,7 @@ jobs:
           pnpm exec vitest run
           server/__tests__/standard-reports-ops-mysql.test.ts
           server/__tests__/standard-reports-finance-mysql.test.ts
+          server/__tests__/standard-report-closure-mysql.test.ts
           server/__tests__/standard-reports-available-mysql.test.ts
           server/__tests__/standard-report-schedules-mysql.test.ts
           server/__tests__/auth-session-mysql.test.ts

@@ -146,7 +146,7 @@ function toFilters(
         throw new Error(`${copy.numberError} ${copy[key]}`);
       Object.assign(values, { [key]: number });
     } else {
-      if (key === "startDate" || key === "endDate") {
+      if (key === "startDate" || key === "endDate" || key === "asOf") {
         const date = new Date(`${value}T00:00:00.000Z`);
         if (
           !/^\d{4}-\d{2}-\d{2}$/.test(value) ||
@@ -971,7 +971,8 @@ function ReportWorkspace({
                                       numberFilters.has(key)
                                         ? "number"
                                         : key === "startDate" ||
-                                            key === "endDate"
+                                            key === "endDate" ||
+                                            key === "asOf"
                                           ? "date"
                                           : "text"
                                     }

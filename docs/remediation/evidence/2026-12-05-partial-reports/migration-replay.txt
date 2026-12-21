@@ -1,0 +1,188 @@
+CAP-01 local migration acceptance, 2026-12-05. Synthetic disposable databases only.
+These are local Conda Forge MySQL runtimes, not Actions Docker jobs.
+
+===== MySQL 8.0.33 =====
+
+STEP migrate, exit_code=0
+{"command":"migrate","applied":0,"pending":83,"actualTables":0,"targetTables":204,"preflight":"PASS","triggerVerification":"NOT_APPLICABLE"}
+{"result":"PASS","applied":83,"tables":204,"triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+
+STEP verify, exit_code=0
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+
+STEP catalog, exit_code=0
+Verified 204 live tables: columns, types, boolean defaults, nullability, auto-increment, primary and unique indexes.
+
+STEP replay, exit_code=0
+PASS: unjournaled existing table rejected before DDL
+PASS: duplicate groups rejected and preserved
+PASS: nullable legacy values rejected before NOT NULL DDL
+PASS: changed historical hash rejected
+PASS: concurrent migrator rejected
+{"command":"preflight","applied":13,"pending":70,"actualTables":20,"targetTables":204,"preflight":"PASS","triggerVerification":"NOT_APPLICABLE"}
+Seeded and snapshotted seven nonempty core tables
+{"command":"migrate","applied":14,"pending":69,"actualTables":108,"targetTables":204,"preflight":"PASS","triggerVerification":"NOT_APPLICABLE"}
+{"result":"PASS","applied":83,"tables":204,"triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+All original column values survived the upgrade in seven core tables
+Verified the pending 0014 financial backfill without changing funds or unrelated rows
+PASS: preservation CLI verifies the actual 0014 financial backfill
+{"command":"migrate","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"result":"PASS","applied":83,"tables":204,"triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: populated upgrade, NULL uniqueness semantics, row preservation and idempotent replay
+{"command":"migrate","applied":0,"pending":83,"actualTables":0,"targetTables":204,"preflight":"PASS","triggerVerification":"NOT_APPLICABLE"}
+{"result":"PASS","applied":83,"tables":204,"triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+Seeded and snapshotted seven nonempty core tables
+{"command":"migrate","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"result":"PASS","applied":83,"tables":204,"triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+All original column values survived the upgrade in seven core tables
+Verified financial values are unchanged: 0014 was already applied before seeding
+PASS: preservation CLI verifies fresh data after 0014 on a no-op upgrade
+{"command":"migrate","applied":81,"pending":2,"actualTables":203,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"result":"PASS","applied":83,"tables":204,"triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"migrate","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"result":"PASS","applied":83,"tables":204,"triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: canonical 0080-to-0081 chat upgrade preserves 205 Unicode transcript rows, archived state, linked suggestion and existing counts, creates nullable millisecond pending fields, and replays without data/journal changes
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: missing and modified triggers rejected; original trigger verified
+PASS: weakened physical uniqueness detected
+PASS: physical column drift detected despite unchanged table count
+PASS: incomplete trigger set refused before baseline journal creation
+{"command":"baseline","adopted":83,"tables":204,"result":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: unjournaled database adopted without DDL, verified, and refused a second adoption
+PASS: baseline refuses a database that differs from the final snapshot
+{"command":"baseline","adopted":83,"tables":204,"result":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: baseline refuses unresolved legacy wallet before journal creation and accepts explicit reconciliation
+{"command":"baseline","adopted":83,"tables":204,"result":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: baseline refuses unresolved legacy booking before journal creation and accepts explicit reconciliation
+{"command":"baseline","adopted":83,"tables":204,"result":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: interrupted adoption rolls back completely and stays retryable
+{"command":"baseline","adopted":83,"tables":204,"result":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: non-transactional journal refused before any insert and adopted once converted
+
+===== MySQL 8.4.2 =====
+VERSION()
+8.4.2
+PASS: unjournaled existing table rejected before DDL
+PASS: duplicate groups rejected and preserved
+PASS: nullable legacy values rejected before NOT NULL DDL
+PASS: changed historical hash rejected
+PASS: concurrent migrator rejected
+{"command":"preflight","applied":13,"pending":70,"actualTables":20,"targetTables":204,"preflight":"PASS","triggerVerification":"NOT_APPLICABLE"}
+Seeded and snapshotted seven nonempty core tables
+{"command":"migrate","applied":14,"pending":69,"actualTables":108,"targetTables":204,"preflight":"PASS","triggerVerification":"NOT_APPLICABLE"}
+{"result":"PASS","applied":83,"tables":204,"triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+All original column values survived the upgrade in seven core tables
+Verified the pending 0014 financial backfill without changing funds or unrelated rows
+PASS: preservation CLI verifies the actual 0014 financial backfill
+{"command":"migrate","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"result":"PASS","applied":83,"tables":204,"triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: populated upgrade, NULL uniqueness semantics, row preservation and idempotent replay
+{"command":"migrate","applied":0,"pending":83,"actualTables":0,"targetTables":204,"preflight":"PASS","triggerVerification":"NOT_APPLICABLE"}
+{"result":"PASS","applied":83,"tables":204,"triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+Seeded and snapshotted seven nonempty core tables
+{"command":"migrate","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"result":"PASS","applied":83,"tables":204,"triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+All original column values survived the upgrade in seven core tables
+Verified financial values are unchanged: 0014 was already applied before seeding
+PASS: preservation CLI verifies fresh data after 0014 on a no-op upgrade
+{"command":"migrate","applied":81,"pending":2,"actualTables":203,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"result":"PASS","applied":83,"tables":204,"triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"migrate","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"result":"PASS","applied":83,"tables":204,"triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: canonical 0080-to-0081 chat upgrade preserves 205 Unicode transcript rows, archived state, linked suggestion and existing counts, creates nullable millisecond pending fields, and replays without data/journal changes
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: missing and modified triggers rejected; original trigger verified
+PASS: weakened physical uniqueness detected
+PASS: physical column drift detected despite unchanged table count
+PASS: incomplete trigger set refused before baseline journal creation
+{"command":"baseline","adopted":83,"tables":204,"result":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: unjournaled database adopted without DDL, verified, and refused a second adoption
+PASS: baseline refuses a database that differs from the final snapshot
+{"command":"baseline","adopted":83,"tables":204,"result":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: baseline refuses unresolved legacy wallet before journal creation and accepts explicit reconciliation
+{"command":"baseline","adopted":83,"tables":204,"result":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: baseline refuses unresolved legacy booking before journal creation and accepts explicit reconciliation
+{"command":"baseline","adopted":83,"tables":204,"result":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: interrupted adoption rolls back completely and stays retryable
+{"command":"baseline","adopted":83,"tables":204,"result":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: non-transactional journal refused before any insert and adopted once converted
+NATIVE_HARNESS: command exit 0 database process exit None
+
+===== MySQL 9.7.4 =====
+
+STEP migrate, exit_code=0
+{"command":"migrate","applied":0,"pending":83,"actualTables":0,"targetTables":204,"preflight":"PASS","triggerVerification":"NOT_APPLICABLE"}
+{"result":"PASS","applied":83,"tables":204,"triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+
+STEP verify, exit_code=0
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+
+STEP catalog, exit_code=0
+Verified 204 live tables: columns, types, boolean defaults, nullability, auto-increment, primary and unique indexes.
+
+STEP replay, exit_code=0
+PASS: unjournaled existing table rejected before DDL
+PASS: duplicate groups rejected and preserved
+PASS: nullable legacy values rejected before NOT NULL DDL
+PASS: changed historical hash rejected
+PASS: concurrent migrator rejected
+{"command":"preflight","applied":13,"pending":70,"actualTables":20,"targetTables":204,"preflight":"PASS","triggerVerification":"NOT_APPLICABLE"}
+Seeded and snapshotted seven nonempty core tables
+{"command":"migrate","applied":14,"pending":69,"actualTables":108,"targetTables":204,"preflight":"PASS","triggerVerification":"NOT_APPLICABLE"}
+{"result":"PASS","applied":83,"tables":204,"triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+All original column values survived the upgrade in seven core tables
+Verified the pending 0014 financial backfill without changing funds or unrelated rows
+PASS: preservation CLI verifies the actual 0014 financial backfill
+{"command":"migrate","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"result":"PASS","applied":83,"tables":204,"triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: populated upgrade, NULL uniqueness semantics, row preservation and idempotent replay
+{"command":"migrate","applied":0,"pending":83,"actualTables":0,"targetTables":204,"preflight":"PASS","triggerVerification":"NOT_APPLICABLE"}
+{"result":"PASS","applied":83,"tables":204,"triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+Seeded and snapshotted seven nonempty core tables
+{"command":"migrate","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"result":"PASS","applied":83,"tables":204,"triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+All original column values survived the upgrade in seven core tables
+Verified financial values are unchanged: 0014 was already applied before seeding
+PASS: preservation CLI verifies fresh data after 0014 on a no-op upgrade
+{"command":"migrate","applied":81,"pending":2,"actualTables":203,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"result":"PASS","applied":83,"tables":204,"triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"migrate","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"result":"PASS","applied":83,"tables":204,"triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: canonical 0080-to-0081 chat upgrade preserves 205 Unicode transcript rows, archived state, linked suggestion and existing counts, creates nullable millisecond pending fields, and replays without data/journal changes
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: missing and modified triggers rejected; original trigger verified
+PASS: weakened physical uniqueness detected
+PASS: physical column drift detected despite unchanged table count
+PASS: incomplete trigger set refused before baseline journal creation
+{"command":"baseline","adopted":83,"tables":204,"result":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: unjournaled database adopted without DDL, verified, and refused a second adoption
+PASS: baseline refuses a database that differs from the final snapshot
+{"command":"baseline","adopted":83,"tables":204,"result":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: baseline refuses unresolved legacy wallet before journal creation and accepts explicit reconciliation
+{"command":"baseline","adopted":83,"tables":204,"result":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: baseline refuses unresolved legacy booking before journal creation and accepts explicit reconciliation
+{"command":"baseline","adopted":83,"tables":204,"result":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: interrupted adoption rolls back completely and stays retryable
+{"command":"baseline","adopted":83,"tables":204,"result":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+{"command":"verify","applied":83,"pending":0,"actualTables":204,"targetTables":204,"preflight":"PASS","triggerVerification":{"storedExecutionContext":"PASS","effectivePrivileges":"NOT_MEASURED","runtimeBehavior":"NOT_MEASURED"}}
+PASS: non-transactional journal refused before any insert and adopted once converted
