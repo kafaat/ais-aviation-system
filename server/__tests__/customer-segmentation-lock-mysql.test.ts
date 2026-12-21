@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import mysql from "mysql2/promise";
-import { afterAll, beforeAll, beforeEach, describe, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, it, vi } from "vitest";
 import {
   createPaidBookingNativeFixture,
   type PaidBookingNativeFixture,
@@ -26,6 +26,7 @@ const NO_WAIT_BOUND_MS = 10_000;
 suite.sequential("customer segment profile under a caller's row lock", () => {
   let fixture: PaidBookingNativeFixture;
   let service: typeof import("../services/pricing/customer-segmentation.service");
+  let cache: typeof import("../services/cache.service").cacheService;
   let closePool: () => Promise<void>;
   let holder: mysql.Connection;
   let reader: mysql.Connection;
@@ -36,6 +37,7 @@ suite.sequential("customer segment profile under a caller's row lock", () => {
     process.env.DATABASE_URL = fixture.databaseUrl;
     ({ closePool } = await import("../db"));
     service = await import("../services/pricing/customer-segmentation.service");
+    ({ cacheService: cache } = await import("../services/cache.service"));
     holder = await mysql.createConnection(fixture.databaseUrl);
     reader = await mysql.createConnection(fixture.databaseUrl);
   }, NATIVE_CASE_TIMEOUT_MS);
@@ -62,6 +64,11 @@ suite.sequential("customer segment profile under a caller's row lock", () => {
     );
   }, NATIVE_CASE_TIMEOUT_MS);
 
+  async function holdCustomerRow() {
+    await holder.query("START TRANSACTION");
+    await holder.query("SELECT id FROM users WHERE id = ? FOR UPDATE", [USER]);
+  }
+
   async function activeMemberships() {
     const [rows] = await reader.query<mysql.RowDataPacket[]>(
       "SELECT segmentId FROM customer_segment_assignments WHERE userId = ? AND isActive = true",
@@ -73,10 +80,11 @@ suite.sequential("customer segment profile under a caller's row lock", () => {
   it(
     "prices without waiting on the caller's lock, then persists membership once the lock is released",
     async () => {
-      await holder.query("START TRANSACTION");
-      await holder.query("SELECT id FROM users WHERE id = ? FOR UPDATE", [
-        USER,
-      ]);
+      await holdCustomerRow();
+      // Redis can still hold this profile from an earlier run; start cold so
+      // the busy path is the one that decides whether to cache.
+      const cacheGet = vi.spyOn(cache, "get").mockResolvedValue(null);
+      const cacheSet = vi.spyOn(cache, "set");
       try {
         const started = Date.now();
         const profile = await service.getCustomerProfile(USER);
@@ -94,7 +102,15 @@ suite.sequential("customer segment profile under a caller's row lock", () => {
           0,
           "membership is not persisted while the caller holds the lock"
         );
+        assert.ok(
+          !cacheSet.mock.calls.some(([key]) =>
+            String(key).startsWith(`customer_profile:${USER}:`)
+          ),
+          "an unpersisted profile is not cached, so the next request persists"
+        );
       } finally {
+        cacheGet.mockRestore();
+        cacheSet.mockRestore();
         await holder.query("COMMIT");
       }
 
@@ -107,6 +123,38 @@ suite.sequential("customer segment profile under a caller's row lock", () => {
         1,
         "the next request persists the membership"
       );
+    },
+    NATIVE_CASE_TIMEOUT_MS
+  );
+
+  it(
+    "reports a busy customer as an error in the bulk pass, not as processed",
+    async () => {
+      const [[{ total }]] = await reader.query<mysql.RowDataPacket[]>(
+        "SELECT COUNT(*) AS total FROM users"
+      );
+      await holdCustomerRow();
+      let result: Awaited<ReturnType<typeof service.runBulkSegmentation>>;
+      try {
+        result = await service.runBulkSegmentation();
+      } finally {
+        await holder.query("COMMIT");
+      }
+      assert.equal(
+        result.errors,
+        1,
+        "the busy customer is counted as an error"
+      );
+      assert.equal(
+        result.processed,
+        Number(total) - 1,
+        "only customers whose membership was written count as processed"
+      );
+      assert.equal(await activeMemberships(), 0);
+
+      const rerun = await service.runBulkSegmentation();
+      assert.equal(rerun.errors, 0);
+      assert.equal(await activeMemberships(), 1, "the next bulk pass persists");
     },
     NATIVE_CASE_TIMEOUT_MS
   );

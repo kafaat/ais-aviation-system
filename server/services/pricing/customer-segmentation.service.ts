@@ -177,13 +177,14 @@ async function getCustomerProfileWithRules(
         rfm
       );
     } catch (error) {
-      if (isCustomerRowBusy(error)) {
+      if (isCustomerRowBusy(error) && !bulkAffectedSegments) {
         // Pricing can run inside a caller's transaction that already holds
         // this customer's row lock (for example a booking modification
         // quote). Persisting membership on a second connection would wait on
         // that caller until the lock wait timeout. Price with the computed
-        // segments now; the next profile request or the bulk pass persists
-        // the membership.
+        // segments now; the next profile request or bulk pass persists the
+        // membership. The bulk pass itself rethrows, so its report counts
+        // the busy customer as an error rather than as processed.
         affectedSegments = null;
       } else {
         if (!(error instanceof SegmentRulesChanged)) throw error;
