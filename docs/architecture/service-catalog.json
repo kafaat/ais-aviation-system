@@ -342,6 +342,7 @@
           "ancillaryServices",
           "bookingAncillaries",
           "bookings",
+          "flightOccupancy",
           "flights"
         ],
         "writes": []
@@ -4952,6 +4953,7 @@
           "eventDeliveries",
           "eventInbox",
           "flightCancellationJobs",
+          "last",
           "operationsAlerts",
           "orderServiceRefunds",
           "outbox",
@@ -6022,7 +6024,13 @@
         "server/services/cache.service.ts"
       ],
       "tableExpressions": {
-        "reads": ["bookings", "customerSegmentAssignments", "flights", "users"],
+        "reads": [
+          "bookings",
+          "customerSegmentAssignments",
+          "customerSegments",
+          "flights",
+          "users"
+        ],
         "writes": ["customerSegmentAssignments", "customerSegments"]
       },
       "replacement": null
@@ -7272,6 +7280,64 @@
       "replacement": null
     },
     {
+      "file": "server/services/standard-report-ancillary-source.ts",
+      "lifecycle": "active",
+      "technicalOwner": "server/services/standard-report-ancillary-source.ts",
+      "domain": "commercial",
+      "accountableOwner": null,
+      "onCall": null,
+      "ownershipAcceptance": null,
+      "ownershipStatus": "unassigned",
+      "consumers": [
+        "server/services/standard-reports-commercial.service.ts",
+        "server/services/standard-reports-finance.service.ts"
+      ],
+      "dependencies": ["drizzle/schema.ts", "shared/standard-reports.ts"],
+      "tableExpressions": {
+        "reads": [
+          "bookingFareComponents",
+          "bookingSegments",
+          "bookings",
+          "flights",
+          "passengers"
+        ],
+        "writes": []
+      },
+      "replacement": null
+    },
+    {
+      "file": "server/services/standard-report-coupon-history.ts",
+      "lifecycle": "active",
+      "technicalOwner": "server/services/standard-report-coupon-history.ts",
+      "domain": "platform",
+      "accountableOwner": null,
+      "onCall": null,
+      "ownershipAcceptance": null,
+      "ownershipStatus": "unassigned",
+      "consumers": [
+        "server/services/standard-reports-commercial.service.ts",
+        "server/services/standard-reports-finance.service.ts"
+      ],
+      "dependencies": [
+        "drizzle/schema.ts",
+        "server/services/standard-report-utils.ts",
+        "shared/standard-reports.ts"
+      ],
+      "tableExpressions": {
+        "reads": [
+          "bookings",
+          "destination",
+          "flights",
+          "origin",
+          "passengers",
+          "ticketCouponHistory",
+          "ticketCoupons"
+        ],
+        "writes": []
+      },
+      "replacement": null
+    },
+    {
       "file": "server/services/standard-report-schedules.service.ts",
       "lifecycle": "active",
       "technicalOwner": "server/services/standard-report-schedules.service.ts",
@@ -7314,6 +7380,7 @@
       "ownershipAcceptance": null,
       "ownershipStatus": "unassigned",
       "consumers": [
+        "server/services/standard-report-coupon-history.ts",
         "server/services/standard-reports-commercial.service.ts",
         "server/services/standard-reports-finance.service.ts",
         "server/services/standard-reports-ops.service.ts",
@@ -7343,6 +7410,8 @@
         "server/services/currency/currency.service.ts",
         "server/services/rbac.service.ts",
         "server/services/sms.service.ts",
+        "server/services/standard-report-ancillary-source.ts",
+        "server/services/standard-report-coupon-history.ts",
         "server/services/standard-report-utils.ts",
         "shared/ibe-search.ts",
         "shared/standard-reports.ts"
@@ -7394,6 +7463,8 @@
       "dependencies": [
         "drizzle/schema.ts",
         "server/db.ts",
+        "server/services/standard-report-ancillary-source.ts",
+        "server/services/standard-report-coupon-history.ts",
         "server/services/standard-report-utils.ts",
         "shared/standard-reports.ts"
       ],
