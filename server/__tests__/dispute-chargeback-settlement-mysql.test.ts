@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { responseContracts } from "../contracts/refunds";
 import {
   afterAll,
@@ -1571,8 +1571,75 @@ nativeDescribe.sequential(
           refundId: own.id,
         });
         expect(await shownRefundA()).toBe(own.amount);
+        // The provider's own event for the listed refund adds nothing.
+        await refundEvent(
+          "refund.updated",
+          "evt_n1_list_other",
+          otherRefund("re_n1_listed")
+        );
+        expect(await reviewEvents()).toEqual([
+          expect.objectContaining({ code: "refund_after_lost_dispute" }),
+          expect.objectContaining({
+            code: "provider_refund_conflict",
+            conflictingRefundId: "re_n1_listed",
+          }),
+        ]);
+      });
+
+      it("N1: two events for one conflicting refund, delivered at the same time, are reported once", async () => {
+        const reviewed = await reviewedAfterLoss("race");
+        const other = otherRefund("re_n1_race");
+        let deliveries: Promise<unknown>[] = [];
+        // Hold the booking until both deliveries wait for it, so each has
+        // already fixed the snapshot it reads from.
+        await fixture.db.transaction(async tx => {
+          await tx
+            .select({ id: schema.bookings.id })
+            .from(schema.bookings)
+            .where(eq(schema.bookings.id, 71))
+            .for("update");
+          deliveries = [
+            refundEvent("refund.created", "evt_n1_race_1", other),
+            refundEvent("refund.updated", "evt_n1_race_2", other),
+          ];
+          await vi.waitFor(
+            async () => {
+              const [rows] = (await tx.execute(
+                sql`SELECT COUNT(DISTINCT ENGINE_TRANSACTION_ID) AS waiting FROM performance_schema.data_locks WHERE LOCK_STATUS = 'WAITING' AND OBJECT_SCHEMA = DATABASE()`
+              )) as unknown as [{ waiting: number }[]];
+              expect(Number(rows[0].waiting)).toBe(2);
+            },
+            { timeout: 5000, interval: 20 }
+          );
+        });
+        await Promise.all(deliveries);
+        expect((await splitItems())[0]).toEqual(reviewed);
         expect(await reviewCodes()).toEqual([
           "refund_after_lost_dispute",
+          "provider_refund_conflict",
+        ]);
+      });
+
+      it("N1: a share reviewed for another reason still moves to conflict review", async () => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        lostResponse();
+        await resumeA(customer);
+        await refundEvent("refund.updated", "evt_n1_reversed_settled");
+        provider.byId[`re_${payerA.payment_intent}`].status = "failed";
+        await refundEvent("refund.failed", "evt_n1_reversed");
+        expect(await reviewCodes()).toEqual(["provider_reversed_refund"]);
+        await refundEvent(
+          "refund.created",
+          "evt_n1_reversed_other",
+          otherRefund("re_n1_reversed")
+        );
+        expect((await splitItems())[0]).toMatchObject({
+          status: "review_required",
+          errorCode: "provider_refund_conflict",
+        });
+        expect(await reviewCodes()).toEqual([
+          "provider_reversed_refund",
           "provider_refund_conflict",
         ]);
       });

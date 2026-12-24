@@ -596,12 +596,14 @@ async function refreshFinanceEvidence(
  * a lost dispute keeps that code, so finance keeps the marker and the customer
  * keeps seeing the posted refund; the conflict is reported as its own event.
  * The status of the share's own refund still counts, even when its other
- * details no longer match: a failed refund must not be shown as refunded. */
+ * details no longer match: a failed refund must not be shown as refunded.
+ * A history read passes the ids it met instead of one verified refund. */
 async function reviewProviderConflict(
   tx: SettlementTx,
   booking: Booking,
   item: Item,
-  refund: Stripe.Refund | null
+  refund: Stripe.Refund | null,
+  listedIds: string[] = []
 ) {
   const code = "provider_refund_conflict";
   if (
@@ -611,7 +613,11 @@ async function reviewProviderConflict(
     return requireReview(tx, booking, item, code);
   if (refund && refund.id === item.refundId)
     await refreshFinanceEvidence(tx, booking, item, refund);
-  await recordReviewConflict(tx, booking, item, code, refund?.id ?? null);
+  const ids = refund
+    ? [refund.id]
+    : listedIds.filter(id => id !== item.refundId);
+  for (const id of ids.length ? ids : [null])
+    await recordReviewConflict(tx, booking, item, code, id);
 }
 const reference = (value: string | { id: string } | null) =>
   typeof value === "string" ? value : value?.id;
@@ -892,6 +898,7 @@ async function processItem(bookingId: number, splitId: number, actor?: Actor) {
     } else {
       let scanned = 0;
       let conflict = false;
+      const conflictIds: string[] = [];
       for await (const existing of stripe.refunds.list(
         { payment_intent: item.paymentIntentId, limit: 100 },
         options
@@ -901,19 +908,24 @@ async function processItem(bookingId: number, splitId: number, actor?: Actor) {
           break;
         }
         if (existing.metadata?.refundRequestId === item.id) {
-          if (refund) conflict = true;
+          if (refund) {
+            conflict = true;
+            conflictIds.push(refund.id, existing.id);
+          }
           refund = existing;
         } else if (
           existing.status !== "failed" &&
           existing.status !== "canceled"
-        )
+        ) {
           conflict = true;
+          conflictIds.push(existing.id);
+        }
       }
       if (conflict) {
         await db.transaction(async tx => {
           const booking = await lockBooking(tx, bookingId);
           const current = await lockCurrent(tx);
-          await reviewProviderConflict(tx, booking, current, null);
+          await reviewProviderConflict(tx, booking, current, null, conflictIds);
         });
         return;
       }
