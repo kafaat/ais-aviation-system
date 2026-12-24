@@ -202,6 +202,7 @@
     "overrides": {
       "tailwindcss>nanoid": "3.3.7",
       "nwsapi": "2.2.23",
+      "jsdom>parse5": "^8.1.1",
       "dompurify": "3.5.0",
       "serialize-javascript": ">=7.1.2",
       "qs": ">=6.16.1",
