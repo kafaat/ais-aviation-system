@@ -1,0 +1,53 @@
+# Staging source-convergence evidence gate
+
+On 21 December 2026 the first acceptance of #453 ran against the old auth
+image; it was discarded and repeated after auth converged (issue #103,
+comment 7917010658). A successful acceptance summary and a later same-SHA
+snapshot alone cannot prove that the correct dependencies served the run.
+
+`scripts/ci/railway_source_convergence.py` is an offline, fail-closed reviewer
+check for independently acquired evidence. It does not collect metadata,
+redeploy, modify the runner, or certify runtime identity by itself. Use it as
+an additional acceptance gate, not a replacement for the existing runtime,
+provider-isolation, migration or independent lab gates.
+
+## Evidence acquisition (operator or existing trusted controller)
+
+- Independently establish the intended full main SHA and exact staging project
+  and environment IDs. Do not copy a SHA from an unverified summary.
+- While the exact acceptance deployment is pending and **before** its process
+  begins, read the latest deployment for each of ais-web, ais-auth, ais-worker,
+  ais-migrate and ais-acceptance, without a SUCCESS filter. Require the four
+  dependencies to be SUCCESS on the intended main SHA. Record the UTC time
+  after collecting the snapshot. Reject ambiguous/incomplete provider reads.
+- Obtain the start/end times and final RAILWAY_ACCEPTANCE_SUMMARY from the logs
+  of that exact acceptance deployment. Do not substitute another run or use
+  deployment creation time as process start time. After the run has finished,
+  collect the latest deployments again (unfiltered) and record collection time.
+  If an autodeploy races the collection, the run remains unaccepted; acquire
+  a new complete evidence set under the existing authorized operator process.
+- Build the local JSON with `before` and `after` objects, each containing
+  `projectId`, `environmentId`, `observedAt` (offset-aware ISO timestamp), and
+  `latest` (mapping of the five exact service names to their latest deployment
+  records). The allowlisted deployment fields are `id`, `serviceId`,
+  `environmentId`, `createdAt`, `updatedAt`, `status`, and `meta` with `branch`
+  and `commitHash`. Include `run` containing `deploymentId`, `startedAt`,
+  `endedAt`, and `summary` (parsed JSON from the final runner line).
+- Keep raw logs and any sensitive metadata private. The validator emits only a
+  limited receipt or a constant error code. It does not authenticate the input
+  file; independent acquisition and review remain required. Two snapshots
+  cannot exclude an unobserved transient rollback or confirm which replica
+  answered a particular request. A live controller/runtime-attestation gate
+  remains separate; do not mark it implemented based on this verifier.
+
+Run from the repository root:
+
+```sh
+python scripts/ci/railway_source_convergence.py --evidence /path/to/evidence.json --source-sha "$EXPECTED_SHA"
+python -m unittest discover -s scripts/ci -p 'test_railway_source_convergence.py'
+```
+
+Only `SOURCE_CONVERGENCE_EVIDENCE_PASS` establishes that the supplied evidence
+meets the offline contract. It does not establish production readiness. An
+existing historical run without a contemporaneous before snapshot remains
+unverified by this gate even when all five deployments are currently SUCCESS.
