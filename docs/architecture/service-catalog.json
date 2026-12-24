@@ -7222,7 +7222,7 @@
         "server/services/outbox.service.ts"
       ],
       "tableExpressions": {
-        "reads": ["bookingRefundItems", "bookingRefundPlans"],
+        "reads": ["bookingRefundItems", "bookingRefundPlans", "outbox"],
         "writes": ["bookingRefundItems", "bookingRefundPlans"]
       },
       "replacement": null
