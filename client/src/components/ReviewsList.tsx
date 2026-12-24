@@ -422,7 +422,7 @@ function ReviewCard({
             <ThumbsUp className="h-4 w-4 mr-1" />
             {isAuthenticated && review.hasVoted
               ? t("reviews.markedHelpful")
-              : t("reviews.helpful")}
+              : t("reviews.helpful")}{" "}
             {review.helpfulCount > 0 && (
               <span className="ml-1">({review.helpfulCount})</span>
             )}
