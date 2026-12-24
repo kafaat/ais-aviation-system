@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
 import {
   bookings,
@@ -71,4 +72,45 @@ export async function requireReview(
     },
   });
   await updatePlanStatus(tx, booking);
+}
+/** One id per share, code and conflicting refund, in UUID form (version 8). */
+function conflictEventId(item: Item, code: string, refundId: string | null) {
+  const hex = createHash("sha256")
+    .update(JSON.stringify([item.id, code, refundId]))
+    .digest("hex");
+  const variant = "89ab"[parseInt(hex[16], 16) % 4];
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    `8${hex.slice(13, 16)}`,
+    `${variant}${hex.slice(17, 20)}`,
+    hex.slice(20, 32),
+  ].join("-");
+}
+/** Report a conflicting provider refund on a share finance already reviews,
+ * leaving the share's own review code, refund and status as they are. Each
+ * conflicting refund is reported once, however many events the provider sends
+ * for it: the outbox's unique event id decides, not a read, because a
+ * transaction that waited for the booking lock still reads its old snapshot. */
+export async function recordReviewConflict(
+  tx: SettlementTx,
+  booking: Booking,
+  item: Item,
+  code: string,
+  refundId: string | null
+) {
+  await recordEvent(tx, {
+    eventId: conflictEventId(item, code, refundId),
+    aggregateType: "booking",
+    aggregateId: booking.id,
+    tenantId: booking.tenantId,
+    eventType: "booking.split_refund_item_review",
+    payload: {
+      bookingId: booking.id,
+      splitId: item.splitId,
+      requestId: item.id,
+      code,
+      conflictingRefundId: refundId,
+    },
+  });
 }

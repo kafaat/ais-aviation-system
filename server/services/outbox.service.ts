@@ -39,6 +39,10 @@ export interface NewEvent {
   schemaVersion?: number;
   tenantId?: number | null;
   payload: Record<string, unknown>;
+  /** A stable id (UUID) for an event that must be recorded only once. A second
+   * event with the same id is ignored, also when another transaction committed
+   * the first one after this one started. Omit it for a new random id. */
+  eventId?: string;
 }
 
 /** A function that ships one event to the bus. Throwing marks the event failed. */
@@ -47,13 +51,13 @@ export type OutboxPublisher = (event: OutboxEvent) => Promise<void>;
 /**
  * Record a domain event. MUST be called with the same `db`/`tx` used for the
  * business write so the event and the state change commit (or roll back)
- * together. Returns the generated eventId.
+ * together. Returns the eventId.
  */
 export async function recordEvent(
   db: DbOrTx,
   event: NewEvent
 ): Promise<string> {
-  const eventId = randomUUID();
+  const eventId = event.eventId ?? randomUUID();
   const validated = validateDomainEvent(
     {
       ...event,
@@ -67,7 +71,7 @@ export async function recordEvent(
   // The ambient trace of whatever caused this write. Null when there is none;
   // a fabricated identifier would correlate this event with unrelated work.
   const trace = currentTrace();
-  await db.insert(outbox).values({
+  const insert = db.insert(outbox).values({
     eventId,
     aggregateType: event.aggregateType,
     aggregateId: String(event.aggregateId),
@@ -80,6 +84,11 @@ export async function recordEvent(
     spanId: trace?.spanId ?? null,
     traceFlags: trace?.flags ?? null,
   });
+  await (event.eventId
+    ? insert.onDuplicateKeyUpdate({
+        set: { eventId: sql`${outbox.eventId}` },
+      })
+    : insert);
   return eventId;
 }
 
