@@ -1456,6 +1456,146 @@ nativeDescribe.sequential(
         ).toBe(0);
       });
 
+      // Payer A's share, refunded and posted, then reviewed after a lost dispute.
+      async function reviewedAfterLoss(tag: string) {
+        await splitFunding();
+        await reserveSplitCancellation();
+        lostResponse();
+        await resumeA(customer);
+        await refundEvent("refund.updated", `evt_n1_${tag}_settled`);
+        await close("lost", payerA, `evt_n1_${tag}_lost`);
+        const [reviewed] = await splitItems();
+        expect(reviewed).toMatchObject({
+          status: "review_required",
+          errorCode: "refund_after_lost_dispute",
+          providerStatus: "succeeded",
+        });
+        return reviewed;
+      }
+      const reviewCodes = async () =>
+        (await reviewEvents()).map(event => event.code);
+      const otherRefund = (id: string) => ({
+        ...provider.byId[`re_${payerA.payment_intent}`],
+        id,
+      });
+
+      it("N1: a conflicting refund event keeps the lost-dispute review and its posted refund, and is reported once per refund", async () => {
+        const reviewed = await reviewedAfterLoss("other");
+        const ledgerBefore = await refundLedger();
+        const other = otherRefund("re_n1_other");
+        await refundEvent("refund.created", "evt_n1_other_1", other);
+        await refundEvent("refund.updated", "evt_n1_other_2", other);
+        // Its failure is not the share's: the posted refund stays shown.
+        await refundEvent("refund.failed", "evt_n1_other_3", {
+          ...other,
+          status: "failed",
+        });
+        expect((await splitItems())[0]).toEqual(reviewed);
+        expect(await planStatus()).toBe("review_required");
+        expect(await shownRefundA()).toBe(reviewed.refundAmount);
+        expect(await receiptA()).toBe(reviewed.refundAmount);
+        expect(await refundLedger()).toEqual(ledgerBefore);
+        expect(await reviewEvents()).toEqual([
+          expect.objectContaining({ code: "refund_after_lost_dispute" }),
+          expect.objectContaining({
+            splitId: 501,
+            requestId: expect.any(String),
+            code: "provider_refund_conflict",
+            conflictingRefundId: "re_n1_other",
+          }),
+        ]);
+        await refundEvent(
+          "refund.created",
+          "evt_n1_second",
+          otherRefund("re_n1_second")
+        );
+        expect(await reviewCodes()).toEqual([
+          "refund_after_lost_dispute",
+          "provider_refund_conflict",
+          "provider_refund_conflict",
+        ]);
+        // The share's own refund is still followed after the conflict.
+        provider.byId[`re_${payerA.payment_intent}`].status = "failed";
+        await refundEvent("refund.failed", "evt_n1_own_failed");
+        expect((await splitItems())[0]).toMatchObject({
+          errorCode: "refund_after_lost_dispute",
+          providerStatus: "failed",
+        });
+        expect(await shownRefundA()).toBe(0);
+      });
+
+      it.each([{ path: "webhook" }, { path: "admin" }])(
+        "N1: the share's own refund, failed and with changed metadata, keeps the review and shows nothing refunded ($path)",
+        async ({ path }) => {
+          const reviewed = await reviewedAfterLoss(path);
+          const own = provider.byId[`re_${payerA.payment_intent}`];
+          own.metadata = { edited: "true" };
+          own.status = "failed";
+          later(61);
+          if (path === "admin") await resumeA(admin);
+          else await refundEvent("refund.failed", "evt_n1_own_edited");
+          expect((await splitItems())[0]).toMatchObject({
+            status: "review_required",
+            errorCode: "refund_after_lost_dispute",
+            refundId: reviewed.refundId,
+            providerStatus: "failed",
+          });
+          expect(await shownRefundA()).toBe(0);
+          expect(await receiptA()).toBe(reviewed.refundAmount);
+          expect(await reviewCodes()).toEqual([
+            "refund_after_lost_dispute",
+            "provider_refund_conflict",
+          ]);
+        }
+      );
+
+      it("N1: a conflict found by a history read that the lost close overtook keeps the lost-dispute review", async () => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        lostResponse();
+        await resumeA(customer);
+        const own = provider.refund;
+        // The worker's read meets another refund, while the share's own refund
+        // settles and the payer's dispute is lost.
+        provider.refund = { ...own, id: "re_n1_listed", metadata: {} };
+        provider.beforeList = async () => {
+          provider.beforeList = async () => undefined;
+          await refundEvent("refund.updated", "evt_n1_list_settled", own);
+          await close("lost", payerA, "evt_n1_list_lost");
+        };
+        later(61);
+        await resumeA(admin);
+        expect((await splitItems())[0]).toMatchObject({
+          status: "review_required",
+          errorCode: "refund_after_lost_dispute",
+          refundId: own.id,
+        });
+        expect(await shownRefundA()).toBe(own.amount);
+        expect(await reviewCodes()).toEqual([
+          "refund_after_lost_dispute",
+          "provider_refund_conflict",
+        ]);
+      });
+
+      it("N1: without a lost dispute, a conflicting refund event still sends a settled share to conflict review and shows zero", async () => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        lostResponse();
+        await resumeA(customer);
+        await refundEvent("refund.updated", "evt_n1_plain_settled");
+        await refundEvent(
+          "refund.created",
+          "evt_n1_plain_other",
+          otherRefund("re_n1_plain")
+        );
+        expect((await splitItems())[0]).toMatchObject({
+          status: "review_required",
+          errorCode: "provider_refund_conflict",
+        });
+        expect(await shownRefundA()).toBe(0);
+        expect(await reviewCodes()).toEqual(["provider_refund_conflict"]);
+      });
+
       it("R5: a share reviewed because the provider reversed its refund shows nothing refunded", async () => {
         await splitFunding();
         await reserveSplitCancellation();

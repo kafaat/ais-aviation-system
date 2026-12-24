@@ -1,4 +1,8 @@
-import { requireReview, updatePlanStatus } from "./split-refund-review.service";
+import {
+  recordReviewConflict,
+  requireReview,
+  updatePlanStatus,
+} from "./split-refund-review.service";
 import { assertNoFlownCouponForCancellation } from "./ticket-coupons.service";
 import { assertNoOrderRefundPending } from "./order-refunds.service";
 import {
@@ -588,6 +592,27 @@ async function refreshFinanceEvidence(
   });
   return true;
 }
+/** A provider refund that does not match the share. A share under review after
+ * a lost dispute keeps that code, so finance keeps the marker and the customer
+ * keeps seeing the posted refund; the conflict is reported as its own event.
+ * The status of the share's own refund still counts, even when its other
+ * details no longer match: a failed refund must not be shown as refunded. */
+async function reviewProviderConflict(
+  tx: SettlementTx,
+  booking: Booking,
+  item: Item,
+  refund: Stripe.Refund | null
+) {
+  const code = "provider_refund_conflict";
+  if (
+    item.status !== "review_required" ||
+    item.errorCode !== REFUND_AFTER_LOST_DISPUTE
+  )
+    return requireReview(tx, booking, item, code);
+  if (refund && refund.id === item.refundId)
+    await refreshFinanceEvidence(tx, booking, item, refund);
+  await recordReviewConflict(tx, booking, item, code, refund?.id ?? null);
+}
 const reference = (value: string | { id: string } | null) =>
   typeof value === "string" ? value : value?.id;
 function requestForItem(item: Item): Stripe.RefundCreateParams {
@@ -655,7 +680,7 @@ export async function recordVerifiedSplitRefund(
       `Refund item ${hint.id} vanished from booking ${booking.id} while settling`
     );
   if (!matches(item, refund)) {
-    await requireReview(tx, booking, item, "provider_refund_conflict");
+    await reviewProviderConflict(tx, booking, item, refund);
     return true;
   }
   if (await refreshFinanceEvidence(tx, booking, item, refund)) return true;
@@ -888,7 +913,7 @@ async function processItem(bookingId: number, splitId: number, actor?: Actor) {
         await db.transaction(async tx => {
           const booking = await lockBooking(tx, bookingId);
           const current = await lockCurrent(tx);
-          await requireReview(tx, booking, current, "provider_refund_conflict");
+          await reviewProviderConflict(tx, booking, current, null);
         });
         return;
       }
@@ -925,7 +950,7 @@ async function processItem(bookingId: number, splitId: number, actor?: Actor) {
       const booking = await lockBooking(tx, bookingId);
       const current = await lockCurrent(tx);
       if (!matches(current, verified)) {
-        await requireReview(tx, booking, current, "provider_refund_conflict");
+        await reviewProviderConflict(tx, booking, current, verified);
         return;
       }
       // Owner decision (N3): rechecked here under the booking lock, as the
