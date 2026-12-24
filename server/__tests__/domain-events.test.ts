@@ -103,3 +103,28 @@ it("requires a provider refund identity for ordinary completion events", () => {
     })
   ).toThrow();
 });
+
+it("types the conflicting refund of a split refund review as an id, null or absent", () => {
+  const review = {
+    ...event,
+    eventType: "booking.split_refund_item_review",
+    payload: {
+      bookingId: 12,
+      splitId: 501,
+      requestId: event.eventId,
+      code: "provider_refund_conflict",
+    },
+  };
+  const withConflict = (conflictingRefundId: unknown) => ({
+    ...review,
+    payload: { ...review.payload, conflictingRefundId },
+  });
+  // Events recorded before the field was registered carry none.
+  expect(validateDomainEvent(review).payload).toEqual(review.payload);
+  for (const known of ["re_other", null])
+    expect(
+      validateDomainEvent(withConflict(known)).payload.conflictingRefundId
+    ).toBe(known);
+  for (const invalid of ["", 7, ["re_other"]])
+    expect(() => validateDomainEvent(withConflict(invalid))).toThrow();
+});
