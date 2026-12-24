@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Validate independently collected staging deployment and acceptance evidence.
+
+Offline only: no Railway credentials, network requests or deployment mutations.
+Inputs are operator-collected metadata from unfiltered latest-deployment reads
+and the exact acceptance deployment's logs, not current-state reconstructions.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from datetime import datetime
+from pathlib import Path
+
+PROJECT_ID = "d0425f39-b1dc-4cf3-b7d9-0aab68d6ae9b"
+ENVIRONMENT_ID = "6067b737-ceb8-465c-a798-5ecc8061ccef"
+SERVICES = {
+    "ais-web": "6ef46fb1-e413-41db-924e-e15c8e5644ae",
+    "ais-auth": "ad6ea224-51e3-4c27-8d86-47e7ece0ff97",
+    "ais-worker": "36b7cace-cafa-4c53-87e5-e46bda08c43e",
+    "ais-migrate": "b0382234-a412-4976-b6cf-77c5dfe88f67",
+    "ais-acceptance": "a929f4a9-2e31-4c2f-b2c5-df0f042b053a",
+}
+PENDING = {"WAITING", "QUEUED", "INITIALIZING", "BUILDING", "DEPLOYING"}
+
+
+class EvidenceError(ValueError):
+    """Constant failure codes only; never echo raw evidence."""
+
+
+def require(condition, code):
+    if not condition:
+        raise EvidenceError(code)
+
+
+def obj(value):
+    require(isinstance(value, dict), "INVALID_EVIDENCE_SHAPE")
+    return value
+
+
+def stamp(value):
+    try:
+        result = datetime.fromisoformat(value)
+        require(result.tzinfo is not None, "INVALID_TIME")
+        return result
+    except (TypeError, ValueError):
+        raise EvidenceError("INVALID_TIME") from None
+
+
+def snapshot(value, sha, *, before):
+    value = obj(value)
+    require(value.get("projectId") == PROJECT_ID and value.get("environmentId") == ENVIRONMENT_ID,
+            "WRONG_STAGING_SCOPE")
+    observed = stamp(value.get("observedAt"))
+    rows = obj(value.get("latest"))
+    require(set(rows) == set(SERVICES), "INCOMPLETE_SERVICE_SET")
+    result = {}
+    for name, service_id in SERVICES.items():
+        deployment = obj(rows[name])
+        require(deployment.get("serviceId") == service_id and deployment.get("environmentId") == ENVIRONMENT_ID,
+                "WRONG_DEPLOYMENT_SCOPE")
+        meta = obj(deployment.get("meta"))
+        require(meta.get("commitHash") == sha and meta.get("branch") == "main", "SOURCE_MISMATCH")
+        identity = deployment.get("id")
+        require(isinstance(identity, str) and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", identity),
+                "INVALID_DEPLOYMENT_ID")
+        created = stamp(deployment.get("createdAt"))
+        updated = stamp(deployment.get("updatedAt"))
+        require(created <= updated <= observed, "INCONSISTENT_DEPLOYMENT_TIME")
+        status = deployment.get("status")
+        if before and name == "ais-acceptance":
+            require(isinstance(status, str) and status in PENDING, "ACCEPTANCE_NOT_PENDING")
+        else:
+            require(status == "SUCCESS", "SERVICE_NOT_SUCCESSFUL")
+        result[name] = (identity, created, updated)
+    return observed, result
+
+
+def verify(evidence, sha):
+    require(isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha), "INVALID_SOURCE_SHA")
+    evidence = obj(evidence)
+    before_at, before = snapshot(evidence.get("before"), sha, before=True)
+    after_at, after = snapshot(evidence.get("after"), sha, before=False)
+    run = obj(evidence.get("run"))
+    start, end = stamp(run.get("startedAt")), stamp(run.get("endedAt"))
+    require(before_at <= start <= end <= after_at, "ACCEPTANCE_OUTSIDE_OBSERVATIONS")
+    for name in SERVICES:
+        require(before[name][:2] == after[name][:2], "DEPLOYMENT_CHANGED")
+        if name != "ais-acceptance":
+            require(before[name][2] == after[name][2], "DEPENDENCY_CHANGED")
+    acceptance = after["ais-acceptance"]
+    require(run.get("deploymentId") == acceptance[0], "WRONG_ACCEPTANCE_DEPLOYMENT")
+    require(end <= acceptance[2], "ACCEPTANCE_STATUS_PRECEDES_REPORT")
+    summary = obj(run.get("summary"))
+    require(summary.get("runner") == "railway-acceptance" and summary.get("source") == sha
+            and summary.get("environment") == "production", "WRONG_ACCEPTANCE_SOURCE")
+    require(type(summary.get("exitCode")) is int and summary["exitCode"] == 0
+            and summary.get("failures") == [] and "cause" in summary and summary["cause"] is None,
+            "ACCEPTANCE_FAILED")
+    suite = obj(summary.get("acceptance"))
+    require(suite.get("completed") is True and type(suite.get("passed")) is int and suite["passed"] > 0
+            and type(suite.get("skipped")) is int and suite["skipped"] == 0
+            and type(suite.get("providerCalls")) is int and suite["providerCalls"] == 0
+            and "failedCheck" in suite and suite["failedCheck"] is None, "SUITE_FAILED")
+    require(obj(obj(summary.get("gates")).get("login")).get("status") == "passed", "LOGIN_FAILED")
+    cleanup = obj(summary.get("cleanup"))
+    require(cleanup.get("mysql") == "dropped" and cleanup.get("redis") == "flushed", "CLEANUP_FAILED")
+    return {"verdict": "SOURCE_CONVERGENCE_EVIDENCE_PASS", "source": sha,
+            "projectId": PROJECT_ID, "environmentId": ENVIRONMENT_ID,
+            "deploymentIds": {name: after[name][0] for name in SERVICES},
+            "acceptancePassed": suite["passed"], "productionCertified": False,
+            "evidenceMode": "offline_operator_collected"}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--evidence", required=True, type=Path)
+    parser.add_argument("--source-sha", required=True)
+    args = parser.parse_args()
+    try:
+        require(args.evidence.stat().st_size <= 2_000_000, "EVIDENCE_TOO_LARGE")
+        result = verify(json.loads(args.evidence.read_text(encoding="utf-8")), args.source_sha)
+    except (OSError, UnicodeError, json.JSONDecodeError, EvidenceError) as exc:
+        print(str(exc) if isinstance(exc, EvidenceError) else "EVIDENCE_UNREADABLE", file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
