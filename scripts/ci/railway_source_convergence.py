@@ -126,6 +126,11 @@ def load_evidence(text):
         return json.loads(text, object_pairs_hook=_unique_keys)
     except RecursionError:
         raise EvidenceError("EVIDENCE_TOO_DEEP") from None
+    except (EvidenceError, json.JSONDecodeError):
+        raise
+    except ValueError:
+        # For example an integer literal beyond Python's digit limit.
+        raise EvidenceError("EVIDENCE_UNREADABLE") from None
 
 
 def main(argv=None):

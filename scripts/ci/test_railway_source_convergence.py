@@ -123,6 +123,8 @@ class ConvergenceTest(unittest.TestCase):
             (("after", "projectId"), "other", "WRONG_STAGING_SCOPE"),
             (("after", "latest", "ais-web", "serviceId"), "other", "WRONG_DEPLOYMENT_SCOPE"),
             (("after", "latest", "ais-web", "id"), "not-a-uuid", "INVALID_DEPLOYMENT_ID"),
+            (("after", "latest", "ais-web", "environmentId"), "other", "WRONG_DEPLOYMENT_SCOPE"),
+            (("after", "latest", "ais-web", "createdAt"), "2026-12-21T18:01:30Z", "INCONSISTENT_DEPLOYMENT_TIME"),
         ]
         for path, value, code in cases:
             with self.subTest(path=path, value=value):
@@ -154,7 +156,8 @@ class ConvergenceTest(unittest.TestCase):
     def test_cli_rejects_with_constant_codes(self):
         dup = json.dumps(fixture()).replace('"exitCode": 0', '"exitCode": 1, "exitCode": 0')
         for text, code_text in [(dup, "DUPLICATE_EVIDENCE_KEY"), ("[" * 200_000, "EVIDENCE_TOO_DEEP"),
-                                ("not json", "EVIDENCE_UNREADABLE"), ("{}", "INVALID_EVIDENCE_SHAPE")]:
+                                ("not json", "EVIDENCE_UNREADABLE"), ("{}", "INVALID_EVIDENCE_SHAPE"),
+                                ('{"a": ' + "9" * 5000 + "}", "EVIDENCE_UNREADABLE")]:
             with self.subTest(code=code_text):
                 code, out, err = self.run_cli(text)
                 self.assertEqual(code, 1)
