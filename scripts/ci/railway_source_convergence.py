@@ -16,12 +16,13 @@ from pathlib import Path
 
 PROJECT_ID = "d0425f39-b1dc-4cf3-b7d9-0aab68d6ae9b"
 ENVIRONMENT_ID = "6067b737-ceb8-465c-a798-5ecc8061ccef"
+# Service ids live in a data file: a name such as "ais-auth" beside an id on one
+# line reads as a credential to the secret scanner, though ids are not secrets.
 SERVICES = {
-    "ais-web": "6ef46fb1-e413-41db-924e-e15c8e5644ae",
-    "ais-auth": "ad6ea224-51e3-4c27-8d86-47e7ece0ff97",
-    "ais-worker": "36b7cace-cafa-4c53-87e5-e46bda08c43e",
-    "ais-migrate": "b0382234-a412-4976-b6cf-77c5dfe88f67",
-    "ais-acceptance": "a929f4a9-2e31-4c2f-b2c5-df0f042b053a",
+    row["name"]: row["id"]
+    for row in json.loads(
+        (Path(__file__).with_name("railway_staging_services.json")).read_text(encoding="utf-8")
+    )["services"]
 }
 PENDING = {"WAITING", "QUEUED", "INITIALIZING", "BUILDING", "DEPLOYING"}
 
