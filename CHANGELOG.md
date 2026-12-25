@@ -2,7 +2,7 @@
 
 ## What's Changed in v1.46.0
 
-<!-- ais-release-source: 5d514464f1d70eb8d9e9d70cc2a33b990db33dbb -->
+<!-- ais-release-source: ef69b64c6946b8b9db59b7443a875f80f4749645 -->
 <!-- ais-release-notes:start -->
 
 ### Features
@@ -166,6 +166,8 @@
 - Merge pull request #460 from kafaat/claude/fix-parse5-es-toolkit-advisories (5f7dcb19)
 - Merge main (#460 dependency fix) into the split-refund fix (b61b6656)
 - Merge pull request #458 from kafaat/claude/split-refund-keep-lost-dispute-marker (5d514464)
+- test(refunds): cover conflict reports on reviewed split shares; type conflictingRefundId (1905930b)
+- Merge pull request #462 from kafaat/claude/refund-conflict-test-gaps (ef69b64c)
 
 **Full Changelog**: https://github.com/kafaat/ais-aviation-system/compare/v1.45.5...v1.46.0
 
