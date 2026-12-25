@@ -1,9 +1,22 @@
 """Regression cases for the same-source acceptance evidence gate."""
+import contextlib
 import copy
+import io
+import json
+import tempfile
 import unittest
+from pathlib import Path
 from uuid import UUID
 
-from railway_source_convergence import ENVIRONMENT_ID, PROJECT_ID, SERVICES, EvidenceError, verify
+from railway_source_convergence import (
+    ENVIRONMENT_ID,
+    PROJECT_ID,
+    SERVICES,
+    EvidenceError,
+    load_evidence,
+    main,
+    verify,
+)
 
 SHA = "a" * 40
 
@@ -86,6 +99,72 @@ class ConvergenceTest(unittest.TestCase):
 
     def test_boolean_exit_is_not_zero(self):
         self.reject(("run", "summary", "exitCode"), False, "ACCEPTANCE_FAILED")
+
+    def test_each_guarded_field_fails_closed(self):
+        """Every acceptance condition must reject on its own, not only in combination."""
+        acc = ("after", "latest", "ais-acceptance")
+        cases = [
+            (("before", "latest", "ais-web", "meta", "branch"), "feature", "SOURCE_MISMATCH"),
+            (("run", "summary", "source"), "b" * 40, "WRONG_ACCEPTANCE_SOURCE"),
+            (("run", "summary", "runner"), "other", "WRONG_ACCEPTANCE_SOURCE"),
+            (("run", "summary", "environment"), "staging", "WRONG_ACCEPTANCE_SOURCE"),
+            (("run", "summary", "exitCode"), 1, "ACCEPTANCE_FAILED"),
+            (("run", "summary", "failures"), ["x"], "ACCEPTANCE_FAILED"),
+            (("run", "summary", "cause"), "boom", "ACCEPTANCE_FAILED"),
+            (("run", "summary", "acceptance", "passed"), 0, "SUITE_FAILED"),
+            (("run", "summary", "acceptance", "completed"), "true", "SUITE_FAILED"),
+            (("run", "summary", "acceptance", "failedCheck"), "login", "SUITE_FAILED"),
+            (("run", "summary", "cleanup", "redis"), "kept", "CLEANUP_FAILED"),
+            (("run", "endedAt"), "2026-12-21T18:06:30Z", "ACCEPTANCE_OUTSIDE_OBSERVATIONS"),
+            (("run", "startedAt"), "2026-12-21T18:04:30Z", "ACCEPTANCE_OUTSIDE_OBSERVATIONS"),
+            (("run", "startedAt"), "2026-12-21T18:03:00", "INVALID_TIME"),
+            (acc + ("updatedAt",), "2026-12-21T18:03:30Z", "ACCEPTANCE_STATUS_PRECEDES_REPORT"),
+            (acc + ("updatedAt",), "2026-12-21T18:07:00Z", "INCONSISTENT_DEPLOYMENT_TIME"),
+            (("after", "projectId"), "other", "WRONG_STAGING_SCOPE"),
+            (("after", "latest", "ais-web", "serviceId"), "other", "WRONG_DEPLOYMENT_SCOPE"),
+            (("after", "latest", "ais-web", "id"), "not-a-uuid", "INVALID_DEPLOYMENT_ID"),
+        ]
+        for path, value, code in cases:
+            with self.subTest(path=path, value=value):
+                self.reject(path, value, code)
+
+    def test_duplicate_key_cannot_hide_a_failure(self):
+        text = json.dumps(fixture()).replace('"exitCode": 0', '"exitCode": 1, "exitCode": 0')
+        with self.assertRaisesRegex(EvidenceError, "DUPLICATE_EVIDENCE_KEY"):
+            load_evidence(text)
+
+    def test_deep_nesting_is_a_constant_error(self):
+        with self.assertRaisesRegex(EvidenceError, "EVIDENCE_TOO_DEEP"):
+            load_evidence("[" * 200_000)
+
+    def run_cli(self, text, sha=SHA):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "evidence.json"
+            path.write_text(text, encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = main(["--evidence", str(path), "--source-sha", sha])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_cli_passes_valid_evidence(self):
+        code, out, _ = self.run_cli(json.dumps(fixture()))
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["verdict"], "SOURCE_CONVERGENCE_EVIDENCE_PASS")
+
+    def test_cli_rejects_with_constant_codes(self):
+        dup = json.dumps(fixture()).replace('"exitCode": 0', '"exitCode": 1, "exitCode": 0')
+        for text, code_text in [(dup, "DUPLICATE_EVIDENCE_KEY"), ("[" * 200_000, "EVIDENCE_TOO_DEEP"),
+                                ("not json", "EVIDENCE_UNREADABLE"), ("{}", "INVALID_EVIDENCE_SHAPE")]:
+            with self.subTest(code=code_text):
+                code, out, err = self.run_cli(text)
+                self.assertEqual(code, 1)
+                self.assertEqual(out, "")
+                self.assertEqual(err.strip(), code_text)
+
+    def test_cli_rejects_oversized_evidence(self):
+        code, _, err = self.run_cli(" " * 2_000_001)
+        self.assertEqual(code, 1)
+        self.assertEqual(err.strip(), "EVIDENCE_TOO_LARGE")
 
     def test_invalid_source(self):
         with self.assertRaisesRegex(EvidenceError, "INVALID_SOURCE_SHA"):

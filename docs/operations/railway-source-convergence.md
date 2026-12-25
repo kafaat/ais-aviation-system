@@ -51,3 +51,10 @@ Only `SOURCE_CONVERGENCE_EVIDENCE_PASS` establishes that the supplied evidence
 meets the offline contract. It does not establish production readiness. An
 existing historical run without a contemporaneous before snapshot remains
 unverified by this gate even when all five deployments are currently SUCCESS.
+
+Evidence is parsed strictly: a JSON object with a repeated key is rejected
+(`DUPLICATE_EVIDENCE_KEY`), because the last value would otherwise win and
+could hide a failing field, and nesting deep enough to exhaust the parser is
+rejected as `EVIDENCE_TOO_DEEP`. `summary.environment` must be `production`:
+that is the name of the Railway environment inside the `ais-aviation-staging`
+project, not a production deployment.

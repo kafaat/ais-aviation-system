@@ -114,14 +114,28 @@ def verify(evidence, sha):
             "evidenceMode": "offline_operator_collected"}
 
 
-def main():
+def _unique_keys(pairs):
+    keys = [key for key, _ in pairs]
+    require(len(keys) == len(set(keys)), "DUPLICATE_EVIDENCE_KEY")
+    return dict(pairs)
+
+
+def load_evidence(text):
+    """Parse evidence strictly: a repeated key could hide a failing value."""
+    try:
+        return json.loads(text, object_pairs_hook=_unique_keys)
+    except RecursionError:
+        raise EvidenceError("EVIDENCE_TOO_DEEP") from None
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence", required=True, type=Path)
     parser.add_argument("--source-sha", required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         require(args.evidence.stat().st_size <= 2_000_000, "EVIDENCE_TOO_LARGE")
-        result = verify(json.loads(args.evidence.read_text(encoding="utf-8")), args.source_sha)
+        result = verify(load_evidence(args.evidence.read_text(encoding="utf-8")), args.source_sha)
     except (OSError, UnicodeError, json.JSONDecodeError, EvidenceError) as exc:
         print(str(exc) if isinstance(exc, EvidenceError) else "EVIDENCE_UNREADABLE", file=sys.stderr)
         return 1
