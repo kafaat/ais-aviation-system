@@ -6763,7 +6763,14 @@
                   "format": "uuid",
                   "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                 },
-                "code": { "type": "string", "minLength": 1 }
+                "code": { "type": "string", "minLength": 1 },
+                "conflictingRefundId": {
+                  "description": "Provider id of a refund that conflicts with a share finance already reviews after a lost dispute, or null when the provider's history conflicts and no single refund is known. Absent when the event reports the share's own move to review.",
+                  "anyOf": [
+                    { "type": "string", "minLength": 1 },
+                    { "type": "null" }
+                  ]
+                }
               },
               "required": ["bookingId", "splitId", "requestId", "code"],
               "additionalProperties": {}

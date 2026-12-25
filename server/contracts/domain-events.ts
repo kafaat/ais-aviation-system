@@ -401,6 +401,14 @@ export const eventPayloadContracts: Record<string, z.ZodType> = {
     splitId: id,
     requestId: z.string().uuid(),
     code: z.string().min(1),
+    conflictingRefundId: z
+      .string()
+      .min(1)
+      .nullable()
+      .optional()
+      .describe(
+        "Provider id of a refund that conflicts with a share finance already reviews after a lost dispute, or null when the provider's history conflicts and no single refund is known. Absent when the event reports the share's own move to review."
+      ),
   }),
   "booking.split_refund_item_updated": z.looseObject({
     bookingId: id,
