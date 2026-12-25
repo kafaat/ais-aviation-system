@@ -407,7 +407,7 @@ export const eventPayloadContracts: Record<string, z.ZodType> = {
       .nullable()
       .optional()
       .describe(
-        "Provider id of a refund that conflicts with a share finance already reviews after a lost dispute, or null when the provider's history conflicts and no single refund is known. Absent when the event reports the share's own move to review."
+        "Provider id of a refund that conflicts with a share finance already reviews after a lost dispute: another refund, or the share's own when it no longer matches the share. Null when the provider's history conflicts and no single refund is known. Absent when the event reports the share's own move to review."
       ),
   }),
   "booking.split_refund_item_updated": z.looseObject({

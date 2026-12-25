@@ -1547,9 +1547,12 @@ nativeDescribe.sequential(
           });
           expect(await shownRefundA()).toBe(0);
           expect(await receiptA()).toBe(reviewed.refundAmount);
-          expect(await reviewCodes()).toEqual([
-            "refund_after_lost_dispute",
-            "provider_refund_conflict",
+          expect(await reviewEvents()).toEqual([
+            expect.objectContaining({ code: "refund_after_lost_dispute" }),
+            expect.objectContaining({
+              code: "provider_refund_conflict",
+              conflictingRefundId: own.id,
+            }),
           ]);
         }
       );
@@ -1613,6 +1616,32 @@ nativeDescribe.sequential(
           case: "a second refund for the share before its own",
           list: (own: any) => [{ ...own, id: "re_n1_twin" }, own],
           reported: ["re_n1_twin"],
+        },
+        {
+          case: "a pending refund reported, a canceled and a failed one not",
+          list: (own: any) => [
+            own,
+            ...["canceled", "pending", "failed"].map(status => ({
+              ...own,
+              id: `re_n1_${status}`,
+              status,
+              metadata: {},
+            })),
+          ],
+          reported: ["re_n1_pending"],
+        },
+        {
+          case: "as many refunds as one read checks, with nothing to report",
+          list: (own: any) => [
+            own,
+            ...Array.from({ length: 999 }, (_, i) => ({
+              ...own,
+              id: `re_n1_failed_${i}`,
+              status: "failed",
+              metadata: {},
+            })),
+          ],
+          reported: [],
         },
         {
           case: "more refunds than one read checks, reported with no refund id",
@@ -1709,14 +1738,18 @@ nativeDescribe.sequential(
           )
         );
         for (const row of rows) {
-          expect(row.tenantId).toBe(3);
+          expect(row).toMatchObject({
+            tenantId: 3,
+            aggregateType: "booking",
+            aggregateId: "71",
+          });
           expect(row.eventId).toMatch(
             /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
           );
         }
       });
 
-      it("N1: an event recorded again under its id leaves the first row as it is, also once published", async () => {
+      it("N1: an event recorded again under its id leaves the first row as it is, while pending and once published", async () => {
         const eventId = "00000000-0000-8000-8000-0000000000a1";
         const record = (code: string) =>
           fixture.db.transaction(tx =>
@@ -1741,13 +1774,22 @@ nativeDescribe.sequential(
             .from(schema.outbox)
             .where(eq(schema.outbox.eventId, eventId));
         expect(await record("first")).toBe(eventId);
+        const pending = await rows();
+        expect(pending).toEqual([
+          expect.objectContaining({
+            status: "pending",
+            payload: expect.objectContaining({ code: "first" }),
+          }),
+        ]);
+        expect(await record("second")).toBe(eventId);
+        expect(await rows()).toEqual(pending);
         await fixture.db
           .update(schema.outbox)
           .set({ status: "published", attempts: 1, publishedAt: now })
           .where(eq(schema.outbox.eventId, eventId));
         const published = await rows();
         expect(published).toHaveLength(1);
-        expect(await record("second")).toBe(eventId);
+        expect(await record("third")).toBe(eventId);
         expect(await rows()).toEqual(published);
       });
 
