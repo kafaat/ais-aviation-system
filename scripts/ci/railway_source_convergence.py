@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -146,10 +147,17 @@ def _reject_constant(_value):
     raise EvidenceError("INVALID_JSON_CONSTANT")
 
 
+def _finite_float(token):
+    value = float(token)
+    require(math.isfinite(value), "NONFINITE_EVIDENCE_NUMBER")
+    return value
+
+
 def load_evidence(text):
     """Parse evidence strictly: a repeated key could hide a failing value."""
     try:
-        return json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_reject_constant)
+        return json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_reject_constant,
+                          parse_float=_finite_float)
     except RecursionError:
         raise EvidenceError("EVIDENCE_TOO_DEEP") from None
     except (EvidenceError, json.JSONDecodeError):

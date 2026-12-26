@@ -64,7 +64,8 @@ project, not a production deployment.
 The validator requires the exact independently established check count, explicit
 real MySQL and real Redis results, distinct deployment identities, strictly
 ordered snapshots and a positive-duration run. Non-standard JSON constants
-(NaN and Infinity) are rejected. If the expected count or timestamp precision
+(NaN and Infinity) and numeric overflow to non-finite floats (e.g. `1e309`)
+are rejected at every nesting level, including otherwise unused fields. If the expected count or timestamp precision
 is unavailable, do not accept the evidence.
 
 Retain the complete login journey in the summary. A passed gate must agree

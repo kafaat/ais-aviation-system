@@ -295,6 +295,19 @@ class ConvergenceTest(unittest.TestCase):
             code, out, err = self.run_cli('{"value":' + token + '}')
             self.assertEqual((code, out, err.strip()), (1, "", "INVALID_JSON_CONSTANT"))
 
+    def test_overflowed_json_numbers_are_rejected_even_in_unused_fields(self):
+        for token in ("1e309", "-1e309", "[0, {\"nested\": 1e999}]"):
+            with self.subTest(token=token):
+                evidence = json.dumps(fixture())[:-1] + ', "extra": ' + token + '}'
+                code, out, err = self.run_cli(evidence)
+                self.assertEqual((code, out, err.strip()), (1, "", "NONFINITE_EVIDENCE_NUMBER"))
+
+    def test_finite_json_float_in_unused_field_is_allowed(self):
+        evidence = json.dumps(fixture())[:-1] + ', "extra": 1.25}'
+        code, out, err = self.run_cli(evidence)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["verdict"], "SOURCE_CONVERGENCE_EVIDENCE_PASS")
+
     def test_invalid_source(self):
         with self.assertRaisesRegex(EvidenceError, "INVALID_SOURCE_SHA"):
             verify(fixture(), "main", EXPECTED)
