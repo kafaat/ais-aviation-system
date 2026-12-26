@@ -58,3 +58,8 @@ could hide a failing field, and nesting deep enough to exhaust the parser is
 rejected as `EVIDENCE_TOO_DEEP`. `summary.environment` must be `production`:
 that is the name of the Railway environment inside the `ais-aviation-staging`
 project, not a production deployment.
+
+Each snapshot must contain five distinct deployment IDs; a deployment cannot
+serve as the evidence for two different services (`DUPLICATE_DEPLOYMENT_ID`).
+Non-standard JSON constants `NaN`, `Infinity` and `-Infinity` are rejected
+(`NONFINITE_EVIDENCE_NUMBER`) even in fields outside the acceptance contract.
