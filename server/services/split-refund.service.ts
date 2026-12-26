@@ -805,7 +805,22 @@ async function processItem(bookingId: number, splitId: number, actor?: Actor) {
     try {
       requestForItem(item);
     } catch {
-      await requireReview(tx, booking, item, "invalid_refund_request");
+      // Preserve the verified lost-dispute refund for finance while reporting
+      // the corrupted request separately. Never issue or retrieve a refund
+      // using an invalid frozen payload.
+      if (
+        item.status === "review_required" &&
+        item.errorCode === REFUND_AFTER_LOST_DISPUTE &&
+        item.refundId
+      )
+        await recordReviewConflict(
+          tx,
+          booking,
+          item,
+          "invalid_refund_request",
+          null
+        );
+      else await requireReview(tx, booking, item, "invalid_refund_request");
       return null;
     }
     if (

@@ -1624,6 +1624,58 @@ nativeDescribe.sequential(
         ]);
       });
 
+      it.each([
+        {
+          status: "review_required" as const,
+          errorCode: "provider_refund_conflict",
+        },
+        { status: "requesting" as const, errorCode: "refund_after_lost_dispute" },
+      ])("N1: an empty history quarantines $status / $errorCode", async state => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        lostResponse();
+        await resumeA(customer);
+        provider.history = [];
+        provider.beforeList = async () => {
+          provider.beforeList = async () => undefined;
+          await fixture.db
+            .update(schema.bookingRefundItems)
+            .set(state)
+            .where(eq(schema.bookingRefundItems.splitId, 501));
+        };
+        await fixture.db
+          .update(schema.bookingRefundItems)
+          .set({ requestedAt: new Date(Date.now() - 24 * 3600_000) } as any)
+          .where(eq(schema.bookingRefundItems.splitId, 501));
+        later(61);
+        await resumeA(admin);
+        expect((await splitItems())[0]).toMatchObject({
+          status: "review_required",
+          errorCode: "unknown_provider_outcome",
+        });
+        expect(provider.create).toHaveBeenCalledTimes(1);
+      });
+
+      it("N1: a corrupt frozen payload cannot erase an existing finance review", async () => {
+        const reviewed = await reviewedAfterLoss("corrupt");
+        const ledgerBefore = await refundLedger();
+        await fixture.db
+          .update(schema.bookingRefundItems)
+          .set({ requestPayload: "{}" })
+          .where(eq(schema.bookingRefundItems.splitId, 501));
+        later(61);
+        await resumeA(admin);
+        await resumeA(admin);
+        expect((await splitItems())[0]).toEqual(reviewed);
+        expect(await shownRefundA()).toBe(reviewed.refundAmount);
+        expect(await refundLedger()).toEqual(ledgerBefore);
+        expect(await reviewCodes()).toEqual([
+          "refund_after_lost_dispute",
+          "invalid_refund_request",
+        ]);
+        expect(provider.create).toHaveBeenCalledTimes(1);
+      });
+
       // The same overtaken history read, by what the provider's list holds.
       // `own` is the share's refund; a refund with the share's metadata is a
       // second one made for the same share.
