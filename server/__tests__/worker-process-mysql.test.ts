@@ -390,7 +390,12 @@ nativeDescribe.sequential(
       );
       expect(independentFailure?.lastSuccessAt).toBeNull();
       expect(independentFailure?.lastError).toContain("privacy_export_chunks");
-      const independentSuccess = await task("onCallDelivery");
+      const independentSuccess = await waitForWorkerCondition(
+        () => task("onCallDelivery"),
+        row => row?.lastError === null && row.lastSuccessAt instanceof Date,
+        10_000,
+        "independent on-call task's native success receipt"
+      );
       expect(independentSuccess?.lastSuccessAt).toBeInstanceOf(Date);
 
       const renewed = await waitForWorkerCondition(
@@ -494,10 +499,22 @@ nativeDescribe.sequential(
       expect(replayedReport.completedAt).toEqual(report.completedAt);
       expect(await trace("report_ready")).toHaveLength(1);
       expect(await trace("claim", "standardReports")).toHaveLength(2);
-      expect((await task("privacyRequests"))?.lastError).toBeNull();
-      expect((await task("privacyRequests"))?.lastSuccessAt).toBeInstanceOf(
-        Date
+      // Each scheduled callback publishes its own receipt. A completed report
+      // tick does not imply the privacy callback has finished its transaction.
+      const recoveredPrivacy = await waitForWorkerCondition(
+        () => task("privacyRequests"),
+        row =>
+          Boolean(
+            row?.lastError === null &&
+            row.lastSuccessAt instanceof Date &&
+            row.lastTick &&
+            Number(row.lastTick) >= Number(replayedTask?.lastTick)
+          ),
+        15_000,
+        "the restored privacy task's independent native success receipt"
       );
+      expect(recoveredPrivacy?.lastError).toBeNull();
+      expect(recoveredPrivacy?.lastSuccessAt).toBeInstanceOf(Date);
       expect(await restarted.stop()).toEqual({ code: 0, signal: null });
     }, 240_000);
 

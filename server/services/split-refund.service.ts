@@ -611,7 +611,7 @@ async function reviewProviderConflict(
     item.errorCode !== REFUND_AFTER_LOST_DISPUTE
   )
     return requireReview(tx, booking, item, code);
-  if (refund && refund.id === item.refundId)
+  if (refund && isRecordedRefund(item, refund))
     await refreshFinanceEvidence(tx, booking, item, refund);
   const ids = refund
     ? [refund.id]
@@ -621,6 +621,13 @@ async function reviewProviderConflict(
 }
 const reference = (value: string | { id: string } | null) =>
   typeof value === "string" ? value : value?.id;
+function isRecordedRefund(item: Item, refund: Stripe.Refund) {
+  return (
+    Boolean(item.refundId) &&
+    item.refundId === refund.id &&
+    reference(refund.payment_intent) === item.paymentIntentId
+  );
+}
 function requestForItem(item: Item): Stripe.RefundCreateParams {
   const request = JSON.parse(item.requestPayload) as Stripe.RefundCreateParams;
   const metadata = {
@@ -691,10 +698,7 @@ async function matchesOrReview(
       "invalid_refund_request",
       null
     );
-    if (
-      item.refundId === refund.id &&
-      reference(refund.payment_intent) === item.paymentIntentId
-    ) {
+    if (isRecordedRefund(item, refund)) {
       if (refund.status === "failed" || refund.status === "canceled")
         await refreshFinanceEvidence(tx, booking, item, refund);
     } else {
