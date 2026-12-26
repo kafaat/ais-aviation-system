@@ -937,7 +937,15 @@ async function processItem(bookingId: number, splitId: number, actor?: Actor) {
           await db.transaction(async tx => {
             const booking = await lockBooking(tx, bookingId);
             const current = await lockCurrent(tx);
-            if (!["succeeded", "pending", "failed"].includes(current.status))
+            // The empty history snapshot must not erase a concurrent finance
+            // review of a verified refund after a lost dispute.
+            if (
+              !["succeeded", "pending", "failed"].includes(current.status) &&
+              !(
+                current.status === "review_required" &&
+                current.errorCode === REFUND_AFTER_LOST_DISPUTE
+              )
+            )
               await requireReview(
                 tx,
                 booking,

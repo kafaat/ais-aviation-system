@@ -1594,6 +1594,36 @@ nativeDescribe.sequential(
         ]);
       });
 
+      it("N1: an empty history read overtaken by a lost dispute preserves finance evidence", async () => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        lostResponse();
+        await resumeA(customer);
+        const own = provider.refund;
+        provider.history = [];
+        provider.beforeList = async () => {
+          provider.beforeList = async () => undefined;
+          await refundEvent("refund.updated", "evt_n1_empty_settled", own);
+          await close("lost", payerA, "evt_n1_empty_lost");
+        };
+        // Age the request rather than moving the flight past departure.
+        await fixture.db
+          .update(schema.bookingRefundItems)
+          .set({ requestedAt: new Date(Date.now() - 24 * 3600_000) } as any)
+          .where(eq(schema.bookingRefundItems.splitId, 501));
+        later(61);
+        await resumeA(admin);
+        expect((await splitItems())[0]).toMatchObject({
+          status: "review_required",
+          errorCode: "refund_after_lost_dispute",
+          refundId: own.id,
+        });
+        expect(await shownRefundA()).toBe(own.amount);
+        expect(await reviewEvents()).toEqual([
+          expect.objectContaining({ code: "refund_after_lost_dispute" }),
+        ]);
+      });
+
       // The same overtaken history read, by what the provider's list holds.
       // `own` is the share's refund; a refund with the share's metadata is a
       // second one made for the same share.
