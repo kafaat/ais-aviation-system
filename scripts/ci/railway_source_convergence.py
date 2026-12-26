@@ -42,6 +42,11 @@ def obj(value):
 
 
 def stamp(value):
+    # fromisoformat normalizes invalid offsets and truncates sub-microseconds.
+    require(isinstance(value, str) and re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+        r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-5][0-9])", value
+    ), "INVALID_TIME")
     try:
         result = datetime.fromisoformat(value)
         require(result.tzinfo is not None, "INVALID_TIME")
@@ -109,7 +114,17 @@ def verify(evidence, sha, expected_checks):
             and "failedCheck" in suite and suite["failedCheck"] is None, "SUITE_FAILED")
     require(suite.get("database") == "real MySQL" and suite.get("cache") == "real Redis",
             "LIVE_SERVICES_NOT_VERIFIED")
-    require(obj(obj(summary.get("gates")).get("login")).get("status") == "passed", "LOGIN_FAILED")
+    gate = obj(obj(summary.get("gates")).get("login"))
+    login = summary.get("login")
+    # Match the actual journey and syntheticAccountCleanup in railway-acceptance.ts.
+    require(gate.get("status") == "passed" and gate.get("reason", False) is None
+            and isinstance(login, dict) and login.get("error", False) is None
+            and all(login.get(key) is True for key in ("passed", "sessionIssued", "sessionAccepted"))
+            and all(type(login.get(key)) is int and login[key] == 200
+                    for key in ("registerStatus", "loginStatus", "logoutStatus"))
+            and isinstance(login.get("cleanup"), str)
+            and re.fullmatch(r"deleted \(refresh_tokens=[0-9]+, security_events=[0-9]+, "
+                             r"login_attempts=[0-9]+, users=1\)", login["cleanup"]), "LOGIN_FAILED")
     cleanup = obj(summary.get("cleanup"))
     require(cleanup.get("mysql") == "dropped" and cleanup.get("redis") == "flushed", "CLEANUP_FAILED")
     return {"verdict": "SOURCE_CONVERGENCE_EVIDENCE_PASS", "source": sha,

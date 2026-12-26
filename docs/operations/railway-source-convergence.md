@@ -66,3 +66,9 @@ real MySQL and real Redis results, distinct deployment identities, strictly
 ordered snapshots and a positive-duration run. Non-standard JSON constants
 (NaN and Infinity) are rejected. If the expected count or timestamp precision
 is unavailable, do not accept the evidence.
+
+Retain the complete login journey in the summary. A passed gate must agree
+with successful registration, login, session issuance and acceptance, logout,
+and the runner's cleanup record showing exactly one synthetic user removed.
+Use RFC 3339 timestamps with uppercase T and Z or an explicit numeric offset,
+seconds, and up to six fractional digits. Do not truncate finer evidence.

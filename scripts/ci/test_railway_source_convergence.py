@@ -40,7 +40,10 @@ def fixture():
                "acceptance": {"completed": True, "passed": 172, "skipped": 0,
                               "providerCalls": 0, "failedCheck": None,
                               "database": "real MySQL", "cache": "real Redis"},
-               "gates": {"login": {"status": "passed"}}, "cleanup": {"mysql": "dropped", "redis": "flushed"}}
+               "login": {"passed": True, "sessionIssued": True, "sessionAccepted": True,
+                         "registerStatus": 200, "loginStatus": 200, "logoutStatus": 200,
+                         "error": None, "cleanup": "deleted (refresh_tokens=1, security_events=0, login_attempts=1, users=1)"},
+               "gates": {"login": {"status": "passed", "reason": None}}, "cleanup": {"mysql": "dropped", "redis": "flushed"}}
     return {"before": before, "after": after, "run": {"deploymentId": rows["ais-acceptance"]["id"],
             "startedAt": "2026-12-21T18:03:00Z", "endedAt": "2026-12-21T18:04:00Z", "summary": summary}}
 
@@ -95,6 +98,22 @@ class ConvergenceTest(unittest.TestCase):
 
     def test_cleanup_failed(self):
         self.reject(("run", "summary", "cleanup", "mysql"), "failed", "CLEANUP_FAILED")
+
+    def test_login_gate_cannot_override_journey(self):
+        path = ("run", "summary", "login")
+        for field, value in [("passed", False), ("sessionIssued", False), ("sessionAccepted", 1),
+                             ("registerStatus", 409), ("loginStatus", 401), ("logoutStatus", 500),
+                             ("error", "refused"), ("cleanup", "deleted (users=0)"), ("cleanup", "failed: database unavailable")]:
+            with self.subTest(field=field):
+                self.reject(path + (field,), value, "LOGIN_FAILED")
+        self.reject(path, None, "LOGIN_FAILED")
+        self.reject(("run", "summary", "gates", "login", "reason"), "refused", "LOGIN_FAILED")
+
+    def test_rejects_normalized_or_truncated_times(self):
+        for value in ("2026-12-21T18:03:00+00:60", "2026-12-21T18:03:00.0000009Z",
+                      "2026-12-21T18:03:00+00:00:30", "2026-12-21X18:03:00Z"):
+            with self.subTest(value=value):
+                self.reject(("run", "startedAt"), value, "INVALID_TIME")
 
     def test_login_failed(self):
         self.reject(("run", "summary", "gates", "login", "status"), "failed", "LOGIN_FAILED")
