@@ -58,6 +58,7 @@ def snapshot(value, sha, *, before):
     rows = obj(value.get("latest"))
     require(set(rows) == set(SERVICES), "INCOMPLETE_SERVICE_SET")
     result = {}
+    deployment_ids = set()
     for name, service_id in SERVICES.items():
         deployment = obj(rows[name])
         require(deployment.get("serviceId") == service_id and deployment.get("environmentId") == ENVIRONMENT_ID,
@@ -67,6 +68,8 @@ def snapshot(value, sha, *, before):
         identity = deployment.get("id")
         require(isinstance(identity, str) and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", identity),
                 "INVALID_DEPLOYMENT_ID")
+        require(identity not in deployment_ids, "DUPLICATE_DEPLOYMENT_ID")
+        deployment_ids.add(identity)
         created = stamp(deployment.get("createdAt"))
         updated = stamp(deployment.get("updatedAt"))
         require(created <= updated <= observed, "INCONSISTENT_DEPLOYMENT_TIME")
@@ -121,10 +124,15 @@ def _unique_keys(pairs):
     return dict(pairs)
 
 
+def _reject_nonfinite_constant(_literal):
+    raise EvidenceError("NONFINITE_EVIDENCE_NUMBER")
+
+
 def load_evidence(text):
     """Parse evidence strictly: a repeated key could hide a failing value."""
     try:
-        return json.loads(text, object_pairs_hook=_unique_keys)
+        return json.loads(text, object_pairs_hook=_unique_keys,
+                          parse_constant=_reject_nonfinite_constant)
     except RecursionError:
         raise EvidenceError("EVIDENCE_TOO_DEEP") from None
     except (EvidenceError, json.JSONDecodeError):

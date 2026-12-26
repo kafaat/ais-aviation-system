@@ -130,6 +130,21 @@ class ConvergenceTest(unittest.TestCase):
             with self.subTest(path=path, value=value):
                 self.reject(path, value, code)
 
+    def test_one_deployment_cannot_witness_two_services(self):
+        evidence = fixture()
+        for moment in ("before", "after"):
+            rows = evidence[moment]["latest"]
+            rows["ais-auth"]["id"] = rows["ais-acceptance"]["id"]
+        with self.assertRaisesRegex(EvidenceError, "DUPLICATE_DEPLOYMENT_ID"):
+            verify(evidence, SHA)
+
+    def test_nonfinite_json_is_not_a_valid_evidence_document(self):
+        for literal in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(literal=literal):
+                text = json.dumps(fixture())[:-1] + ', "extra": ' + literal + '}'
+                code, out, err = self.run_cli(text)
+                self.assertEqual((code, out, err.strip()), (1, "", "NONFINITE_EVIDENCE_NUMBER"))
+
     def test_duplicate_key_cannot_hide_a_failure(self):
         text = json.dumps(fixture()).replace('"exitCode": 0', '"exitCode": 1, "exitCode": 0')
         with self.assertRaisesRegex(EvidenceError, "DUPLICATE_EVIDENCE_KEY"):
