@@ -72,3 +72,8 @@ with successful registration, login, session issuance and acceptance, logout,
 and the runner's cleanup record showing exactly one synthetic user removed.
 Use RFC 3339 timestamps with uppercase T and Z or an explicit numeric offset,
 seconds, and up to six fractional digits. Do not truncate finer evidence.
+
+The evidence input must resolve to a regular file. The CLI checks the opened
+file descriptor and reads at most 2,000,001 bytes, rejecting input beyond
+2,000,000 bytes even if its reported size changes after opening. Named pipes,
+directories and device files are refused; no acceptance receipt is emitted.

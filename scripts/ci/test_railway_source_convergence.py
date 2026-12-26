@@ -3,10 +3,16 @@ import contextlib
 import copy
 import io
 import json
+import os
+import subprocess
+import sys
+import stat
 import tempfile
 import unittest
 from pathlib import Path
 from uuid import UUID
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from railway_source_convergence import (
     ENVIRONMENT_ID,
@@ -185,10 +191,47 @@ class ConvergenceTest(unittest.TestCase):
                 self.assertEqual(out, "")
                 self.assertEqual(err.strip(), code_text)
 
+    def test_cli_rejects_nonregular_evidence_without_blocking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            paths = [directory]
+            if hasattr(os, "mkfifo"):
+                fifo = directory / "fifo"
+                os.mkfifo(fifo)
+                link = directory / "link"
+                link.symlink_to(fifo)
+                paths.extend([fifo, link])
+            if Path("/dev/null").exists():
+                paths.append(Path("/dev/null"))
+            for path in paths:
+                with self.subTest(path=path):
+                    result = subprocess.run(
+                        [sys.executable, str(Path(__file__).with_name("railway_source_convergence.py")),
+                         "--evidence", str(path), "--source-sha", SHA,
+                         "--expected-checks", str(EXPECTED)],
+                        capture_output=True, text=True, timeout=2,
+                    )
+                    self.assertEqual((result.returncode, result.stdout, result.stderr.strip()),
+                                     (1, "", "EVIDENCE_UNREADABLE"))
+
+    def test_cli_uses_expected_checks_argument(self):
+        code, out, err = self.run_cli(json.dumps(fixture()), expected=EXPECTED + 1)
+        self.assertEqual((code, out, err.strip()), (1, "", "SUITE_FAILED"))
+        evidence = fixture()
+        evidence["run"]["summary"]["acceptance"]["passed"] = EXPECTED + 1
+        self.assertEqual(self.run_cli(json.dumps(evidence), expected=EXPECTED + 1)[0], 0)
+
     def test_cli_rejects_oversized_evidence(self):
         code, _, err = self.run_cli(" " * 2_000_001)
         self.assertEqual(code, 1)
         self.assertEqual(err.strip(), "EVIDENCE_TOO_LARGE")
+
+    def test_cli_rejects_growth_after_descriptor_size_check(self):
+        # The file becomes oversized between the descriptor check and read.
+        with patch("railway_source_convergence.os.fstat",
+                   return_value=SimpleNamespace(st_mode=stat.S_IFREG, st_size=1)):
+            code, out, err = self.run_cli(" " * 2_000_001)
+        self.assertEqual((code, out, err.strip()), (1, "", "EVIDENCE_TOO_LARGE"))
 
     def test_requires_source_bound_check_count(self):
         self.reject(("run", "summary", "acceptance", "passed"), 1, "SUITE_FAILED")

@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
+import stat
 from datetime import datetime
 from pathlib import Path
 
@@ -157,6 +159,25 @@ def load_evidence(text):
         raise EvidenceError("EVIDENCE_UNREADABLE") from None
 
 
+MAX_EVIDENCE_BYTES = 2_000_000
+
+
+def read_evidence(path):
+    """Reject special files, verify the opened descriptor and bound the read."""
+    require(stat.S_ISREG(path.stat().st_mode), "EVIDENCE_UNREADABLE")
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    try:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode), "EVIDENCE_UNREADABLE")
+        require(info.st_size <= MAX_EVIDENCE_BYTES, "EVIDENCE_TOO_LARGE")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read(MAX_EVIDENCE_BYTES + 1)
+        require(len(data) <= MAX_EVIDENCE_BYTES, "EVIDENCE_TOO_LARGE")
+        return data.decode("utf-8")
+    finally:
+        os.close(fd)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence", required=True, type=Path)
@@ -165,8 +186,7 @@ def main(argv=None):
                         help="Check count independently established for the exact source SHA")
     args = parser.parse_args(argv)
     try:
-        require(args.evidence.stat().st_size <= 2_000_000, "EVIDENCE_TOO_LARGE")
-        result = verify(load_evidence(args.evidence.read_text(encoding="utf-8")), args.source_sha, args.expected_checks)
+        result = verify(load_evidence(read_evidence(args.evidence)), args.source_sha, args.expected_checks)
     except (OSError, UnicodeError, json.JSONDecodeError, EvidenceError) as exc:
         print(str(exc) if isinstance(exc, EvidenceError) else "EVIDENCE_UNREADABLE", file=sys.stderr)
         return 1
