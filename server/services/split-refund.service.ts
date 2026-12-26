@@ -611,7 +611,7 @@ async function reviewProviderConflict(
     item.errorCode !== REFUND_AFTER_LOST_DISPUTE
   )
     return requireReview(tx, booking, item, code);
-  if (refund && refund.id === item.refundId)
+  if (refund && isRecordedRefund(item, refund))
     await refreshFinanceEvidence(tx, booking, item, refund);
   const ids = refund
     ? [refund.id]
@@ -621,6 +621,13 @@ async function reviewProviderConflict(
 }
 const reference = (value: string | { id: string } | null) =>
   typeof value === "string" ? value : value?.id;
+function isRecordedRefund(item: Item, refund: Stripe.Refund) {
+  return (
+    Boolean(item.refundId) &&
+    item.refundId === refund.id &&
+    reference(refund.payment_intent) === item.paymentIntentId
+  );
+}
 function requestForItem(item: Item): Stripe.RefundCreateParams {
   const request = JSON.parse(item.requestPayload) as Stripe.RefundCreateParams;
   const metadata = {
@@ -644,8 +651,19 @@ function requestForItem(item: Item): Stripe.RefundCreateParams {
     throw unavailable("Invalid frozen refund request");
   return request;
 }
-function matches(item: Item, refund: Stripe.Refund) {
-  const request = requestForItem(item);
+function hasKnownFinanceRefund(item: Item) {
+  return (
+    item.status === "review_required" &&
+    item.errorCode === REFUND_AFTER_LOST_DISPUTE &&
+    Boolean(item.refundId)
+  );
+}
+
+function matches(
+  item: Item,
+  refund: Stripe.Refund,
+  request: Stripe.RefundCreateParams
+) {
   return (
     refund.id &&
     (!item.refundId || item.refundId === refund.id) &&
@@ -657,6 +675,46 @@ function matches(item: Item, refund: Stripe.Refund) {
       ([k, v]) => refund.metadata?.[k] === v
     )
   );
+}
+
+/** A corrupt request cannot authorize payment or a positive financial update.
+ * A verified reversal of the already recorded provider identity can only
+ * clear the displayed refund; it leaves the finance marker and ledger intact. */
+async function matchesOrReview(
+  tx: SettlementTx,
+  booking: Booking,
+  item: Item,
+  refund: Stripe.Refund
+) {
+  let request: Stripe.RefundCreateParams;
+  try {
+    request = requestForItem(item);
+  } catch (error) {
+    if (!hasKnownFinanceRefund(item)) throw error;
+    await recordReviewConflict(
+      tx,
+      booking,
+      item,
+      "invalid_refund_request",
+      null
+    );
+    if (isRecordedRefund(item, refund)) {
+      if (refund.status === "failed" || refund.status === "canceled")
+        await refreshFinanceEvidence(tx, booking, item, refund);
+    } else {
+      await recordReviewConflict(
+        tx,
+        booking,
+        item,
+        "provider_refund_conflict",
+        refund.id
+      );
+    }
+    return false;
+  }
+  if (matches(item, refund, request)) return true;
+  await reviewProviderConflict(tx, booking, item, refund);
+  return false;
 }
 
 /** Accept only a signature-verified webhook or an authenticated Stripe response.
@@ -685,10 +743,7 @@ export async function recordVerifiedSplitRefund(
     throw new Error(
       `Refund item ${hint.id} vanished from booking ${booking.id} while settling`
     );
-  if (!matches(item, refund)) {
-    await reviewProviderConflict(tx, booking, item, refund);
-    return true;
-  }
+  if (!(await matchesOrReview(tx, booking, item, refund))) return true;
   if (await refreshFinanceEvidence(tx, booking, item, refund)) return true;
   const failed = refund.status === "failed" || refund.status === "canceled";
   // Terminal failure/review cannot be undone by an older success or pending event.
@@ -805,7 +860,18 @@ async function processItem(bookingId: number, splitId: number, actor?: Actor) {
     try {
       requestForItem(item);
     } catch {
-      await requireReview(tx, booking, item, "invalid_refund_request");
+      // Preserve the verified lost-dispute refund for finance while reporting
+      // the corrupted request separately. Never issue or retrieve a refund
+      // using an invalid frozen payload.
+      if (hasKnownFinanceRefund(item))
+        await recordReviewConflict(
+          tx,
+          booking,
+          item,
+          "invalid_refund_request",
+          null
+        );
+      else await requireReview(tx, booking, item, "invalid_refund_request");
       return null;
     }
     if (
@@ -937,7 +1003,15 @@ async function processItem(bookingId: number, splitId: number, actor?: Actor) {
           await db.transaction(async tx => {
             const booking = await lockBooking(tx, bookingId);
             const current = await lockCurrent(tx);
-            if (!["succeeded", "pending", "failed"].includes(current.status))
+            // The empty history snapshot must not erase a concurrent finance
+            // review of a verified refund after a lost dispute.
+            if (
+              !["succeeded", "pending", "failed"].includes(current.status) &&
+              !(
+                current.status === "review_required" &&
+                current.errorCode === REFUND_AFTER_LOST_DISPUTE
+              )
+            )
               await requireReview(
                 tx,
                 booking,
@@ -961,10 +1035,7 @@ async function processItem(bookingId: number, splitId: number, actor?: Actor) {
     await db.transaction(async tx => {
       const booking = await lockBooking(tx, bookingId);
       const current = await lockCurrent(tx);
-      if (!matches(current, verified)) {
-        await reviewProviderConflict(tx, booking, current, verified);
-        return;
-      }
+      if (!(await matchesOrReview(tx, booking, current, verified))) return;
       // Owner decision (N3): rechecked here under the booking lock, as the
       // dispute may have been lost while this call was with the provider.
       // Before the V4 rule below, so a flagged share gets the finance code.
