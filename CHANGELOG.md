@@ -2,7 +2,7 @@
 
 ## What's Changed in v1.46.0
 
-<!-- ais-release-source: fd20400098c94d2c3d669e6ca4f56c5710efa499 -->
+<!-- ais-release-source: 040a8174293f3a31f995f1d9912e63020c6a6698 -->
 <!-- ais-release-notes:start -->
 
 ### Features
@@ -46,6 +46,10 @@
 - fix(deps): clear the es-toolkit and parse5 high advisories (a1ba8fd6)
 - fix(deps): keep jsdom 24 and pin its parse5 instead (52a466d8)
 - fix: report a conflicting refund once under concurrent webhooks (75599a5a)
+- fix(refunds): keep a lost-dispute finance review when the provider history is empty (2ad6a178)
+- fix(refunds): retain lost-dispute review on corrupt frozen requests (ad3d832d)
+- fix(refunds): retain verified refund reversal on corrupt request and format regression tests (e0127d78)
+- fix(refunds): bind reconciliation identity and await independent worker receipts (a8269028)
 
 ### Documentation
 
@@ -170,6 +174,7 @@
 - Merge pull request #462 from kafaat/claude/refund-conflict-test-gaps (ef69b64c)
 - test(refunds): cover the review notes on split refund conflict reports (98b30bd7)
 - Merge pull request #463 from kafaat/claude/refund-conflict-review-notes (fd204000)
+- Merge pull request #465: keep a lost-dispute finance review when the provider history is empty (040a8174)
 
 **Full Changelog**: https://github.com/kafaat/ais-aviation-system/compare/v1.45.5...v1.46.0
 

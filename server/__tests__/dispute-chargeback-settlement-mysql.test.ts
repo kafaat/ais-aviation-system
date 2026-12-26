@@ -40,13 +40,19 @@ const provider = vi.hoisted(() => ({
   history: null as any[] | null,
   // Runs as a provider refund list is read.
   beforeList: (async () => undefined) as () => Promise<unknown>,
+  beforeRetrieve: (async (_id: string) => undefined) as (
+    id: string
+  ) => Promise<unknown>,
 }));
 vi.mock("../db", () => ({ getDb: () => provider.db }));
 vi.mock("../stripe", () => ({
   stripe: {
     refunds: {
       create: (...args: unknown[]) => provider.create(...args),
-      retrieve: async (id: string) => provider.byId[id] ?? provider.refund,
+      retrieve: async (id: string) => {
+        await provider.beforeRetrieve(id);
+        return provider.byId[id] ?? provider.refund;
+      },
       list: (params: { payment_intent?: string }) => ({
         async *[Symbol.asyncIterator]() {
           await provider.beforeList();
@@ -381,6 +387,7 @@ nativeDescribe.sequential(
       provider.byId = {};
       provider.history = null;
       provider.beforeList = async () => undefined;
+      provider.beforeRetrieve = async () => undefined;
       provider.create = vi.fn(async (request: any) => {
         provider.refund = {
           id: "re_native_s08",
@@ -1593,6 +1600,229 @@ nativeDescribe.sequential(
           }),
         ]);
       });
+
+      it("N1: an empty history read overtaken by a lost dispute preserves finance evidence", async () => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        lostResponse();
+        await resumeA(customer);
+        const own = provider.refund;
+        provider.history = [];
+        provider.beforeList = async () => {
+          provider.beforeList = async () => undefined;
+          await refundEvent("refund.updated", "evt_n1_empty_settled", own);
+          await close("lost", payerA, "evt_n1_empty_lost");
+        };
+        // Age the request rather than moving the flight past departure.
+        await fixture.db
+          .update(schema.bookingRefundItems)
+          .set({ requestedAt: new Date(Date.now() - 24 * 3600_000) } as any)
+          .where(eq(schema.bookingRefundItems.splitId, 501));
+        later(61);
+        await resumeA(admin);
+        expect((await splitItems())[0]).toMatchObject({
+          status: "review_required",
+          errorCode: "refund_after_lost_dispute",
+          refundId: own.id,
+        });
+        expect(await shownRefundA()).toBe(own.amount);
+        expect(await reviewEvents()).toEqual([
+          expect.objectContaining({ code: "refund_after_lost_dispute" }),
+        ]);
+      });
+
+      it.each([
+        {
+          status: "review_required" as const,
+          errorCode: "provider_refund_conflict",
+        },
+        {
+          status: "requesting" as const,
+          errorCode: "refund_after_lost_dispute",
+        },
+      ])(
+        "N1: an empty history quarantines $status / $errorCode",
+        async state => {
+          await splitFunding();
+          await reserveSplitCancellation();
+          lostResponse();
+          await resumeA(customer);
+          provider.history = [];
+          provider.beforeList = async () => {
+            provider.beforeList = async () => undefined;
+            await fixture.db
+              .update(schema.bookingRefundItems)
+              .set(state)
+              .where(eq(schema.bookingRefundItems.splitId, 501));
+          };
+          await fixture.db
+            .update(schema.bookingRefundItems)
+            .set({ requestedAt: new Date(Date.now() - 24 * 3600_000) } as any)
+            .where(eq(schema.bookingRefundItems.splitId, 501));
+          later(61);
+          await resumeA(admin);
+          expect((await splitItems())[0]).toMatchObject({
+            status: "review_required",
+            errorCode: "unknown_provider_outcome",
+          });
+          expect(provider.create).toHaveBeenCalledTimes(1);
+        }
+      );
+
+      it("N1: a corrupt frozen payload cannot erase an existing finance review", async () => {
+        const reviewed = await reviewedAfterLoss("corrupt");
+        const ledgerBefore = await refundLedger();
+        await fixture.db
+          .update(schema.bookingRefundItems)
+          .set({ requestPayload: "{}" })
+          .where(eq(schema.bookingRefundItems.splitId, 501));
+        later(61);
+        await resumeA(admin);
+        await resumeA(admin);
+        expect((await splitItems())[0]).toEqual(reviewed);
+        expect(await shownRefundA()).toBe(reviewed.refundAmount);
+        expect(await refundLedger()).toEqual(ledgerBefore);
+        expect(await reviewCodes()).toEqual([
+          "refund_after_lost_dispute",
+          "invalid_refund_request",
+        ]);
+        expect(provider.create).toHaveBeenCalledTimes(1);
+      });
+
+      it("N1: a corrupt request only permits an authenticated reversal of its own refund", async () => {
+        const reviewed = await reviewedAfterLoss("corrupt_webhook");
+        const ledgerBefore = await refundLedger();
+        await fixture.db
+          .update(schema.bookingRefundItems)
+          .set({ requestPayload: "{}" })
+          .where(eq(schema.bookingRefundItems.splitId, 501));
+        const own = provider.byId[`re_${payerA.payment_intent}`];
+        await refundEvent("refund.failed", "evt_corrupt_other_failed", {
+          ...own,
+          id: "re_corrupt_other",
+          status: "failed",
+        });
+        expect(await shownRefundA()).toBe(reviewed.refundAmount);
+        own.status = "failed";
+        await refundEvent("refund.failed", "evt_corrupt_own_failed");
+        await refundEvent("refund.failed", "evt_corrupt_own_redelivery");
+        expect((await splitItems())[0]).toMatchObject({
+          status: "review_required",
+          errorCode: "refund_after_lost_dispute",
+          refundId: reviewed.refundId,
+          providerStatus: "failed",
+        });
+        expect(await shownRefundA()).toBe(0);
+        expect(await receiptA()).toBe(reviewed.refundAmount);
+        expect(await refundLedger()).toEqual(ledgerBefore);
+        expect(await reviewCodes()).toEqual([
+          "refund_after_lost_dispute",
+          "invalid_refund_request",
+          "provider_refund_conflict",
+        ]);
+        expect(provider.create).toHaveBeenCalledTimes(1);
+      });
+
+      it("N1: a corrupt pending refund accepts only the own negative terminal outcome", async () => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        lostResponse();
+        await resumeA(customer);
+        await withdraw(payerA);
+        await close("lost", payerA);
+        provider.refund.status = "pending";
+        await refundEvent("refund.updated", "evt_corrupt_pending");
+        const [reviewed] = await splitItems();
+        expect(reviewed).toMatchObject({
+          status: "review_required",
+          errorCode: "refund_after_lost_dispute",
+          providerStatus: "pending",
+        });
+        await fixture.db
+          .update(schema.bookingRefundItems)
+          .set({ requestPayload: "{}" })
+          .where(eq(schema.bookingRefundItems.splitId, 501));
+        provider.refund.status = "succeeded";
+        await refundEvent("refund.updated", "evt_corrupt_positive");
+        expect((await splitItems())[0]).toEqual(reviewed);
+        provider.refund.status = "canceled";
+        await refundEvent("refund.updated", "evt_corrupt_canceled");
+        expect((await splitItems())[0]).toMatchObject({
+          status: "review_required",
+          errorCode: "refund_after_lost_dispute",
+          refundId: reviewed.refundId,
+          providerStatus: "canceled",
+        });
+        expect(await shownRefundA()).toBe(0);
+        expect(await receiptA()).toBe(0);
+        expect(await refundLedger()).toEqual([]);
+        expect(await reviewCodes()).toEqual([
+          "refund_after_lost_dispute",
+          "invalid_refund_request",
+        ]);
+        expect(sentTo(payerA.payment_intent)).toBe(1);
+      });
+
+      it.each([
+        {
+          intent: payerA.payment_intent,
+          corrupt: true,
+          expectedStatus: "failed",
+          codes: ["refund_after_lost_dispute", "invalid_refund_request"],
+        },
+        {
+          intent: "pi_foreign",
+          corrupt: true,
+          expectedStatus: "succeeded",
+          codes: [
+            "refund_after_lost_dispute",
+            "invalid_refund_request",
+            "provider_refund_conflict",
+          ],
+        },
+        {
+          intent: "pi_foreign",
+          corrupt: false,
+          expectedStatus: "succeeded",
+          codes: ["refund_after_lost_dispute", "provider_refund_conflict"],
+        },
+      ])(
+        "N1: authenticated retrieve retains the ledger ($intent, corrupt=$corrupt)",
+        async ({ intent, corrupt, expectedStatus, codes }) => {
+          const reviewed = await reviewedAfterLoss("retrieve_race");
+          const ledgerBefore = await refundLedger();
+          const retrieved: string[] = [];
+          provider.beforeRetrieve = async id => {
+            retrieved.push(id);
+            if (corrupt)
+              await fixture.db
+                .update(schema.bookingRefundItems)
+                .set({ requestPayload: "{}" })
+                .where(eq(schema.bookingRefundItems.splitId, 501));
+            provider.byId[id] = {
+              ...provider.byId[id],
+              payment_intent: intent,
+              status: "failed",
+            };
+          };
+          later(61);
+          await resumeA(admin);
+          expect(retrieved).toEqual([reviewed.refundId]);
+          expect((await splitItems())[0]).toMatchObject({
+            status: "review_required",
+            errorCode: "refund_after_lost_dispute",
+            refundId: reviewed.refundId,
+            providerStatus: expectedStatus,
+          });
+          expect(await shownRefundA()).toBe(
+            expectedStatus === "failed" ? 0 : reviewed.refundAmount
+          );
+          expect(await receiptA()).toBe(reviewed.refundAmount);
+          expect(await refundLedger()).toEqual(ledgerBefore);
+          expect(await reviewCodes()).toEqual(codes);
+          expect(provider.create).toHaveBeenCalledTimes(1);
+        }
+      );
 
       // The same overtaken history read, by what the provider's list holds.
       // `own` is the share's refund; a refund with the share's metadata is a
