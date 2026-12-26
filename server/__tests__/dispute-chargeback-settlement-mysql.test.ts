@@ -1629,32 +1629,38 @@ nativeDescribe.sequential(
           status: "review_required" as const,
           errorCode: "provider_refund_conflict",
         },
-        { status: "requesting" as const, errorCode: "refund_after_lost_dispute" },
-      ])("N1: an empty history quarantines $status / $errorCode", async state => {
-        await splitFunding();
-        await reserveSplitCancellation();
-        lostResponse();
-        await resumeA(customer);
-        provider.history = [];
-        provider.beforeList = async () => {
-          provider.beforeList = async () => undefined;
+        {
+          status: "requesting" as const,
+          errorCode: "refund_after_lost_dispute",
+        },
+      ])(
+        "N1: an empty history quarantines $status / $errorCode",
+        async state => {
+          await splitFunding();
+          await reserveSplitCancellation();
+          lostResponse();
+          await resumeA(customer);
+          provider.history = [];
+          provider.beforeList = async () => {
+            provider.beforeList = async () => undefined;
+            await fixture.db
+              .update(schema.bookingRefundItems)
+              .set(state)
+              .where(eq(schema.bookingRefundItems.splitId, 501));
+          };
           await fixture.db
             .update(schema.bookingRefundItems)
-            .set(state)
+            .set({ requestedAt: new Date(Date.now() - 24 * 3600_000) } as any)
             .where(eq(schema.bookingRefundItems.splitId, 501));
-        };
-        await fixture.db
-          .update(schema.bookingRefundItems)
-          .set({ requestedAt: new Date(Date.now() - 24 * 3600_000) } as any)
-          .where(eq(schema.bookingRefundItems.splitId, 501));
-        later(61);
-        await resumeA(admin);
-        expect((await splitItems())[0]).toMatchObject({
-          status: "review_required",
-          errorCode: "unknown_provider_outcome",
-        });
-        expect(provider.create).toHaveBeenCalledTimes(1);
-      });
+          later(61);
+          await resumeA(admin);
+          expect((await splitItems())[0]).toMatchObject({
+            status: "review_required",
+            errorCode: "unknown_provider_outcome",
+          });
+          expect(provider.create).toHaveBeenCalledTimes(1);
+        }
+      );
 
       it("N1: a corrupt frozen payload cannot erase an existing finance review", async () => {
         const reviewed = await reviewedAfterLoss("corrupt");
@@ -1672,6 +1678,40 @@ nativeDescribe.sequential(
         expect(await reviewCodes()).toEqual([
           "refund_after_lost_dispute",
           "invalid_refund_request",
+        ]);
+        expect(provider.create).toHaveBeenCalledTimes(1);
+      });
+
+      it("N1: a corrupt request only permits an authenticated reversal of its own refund", async () => {
+        const reviewed = await reviewedAfterLoss("corrupt_webhook");
+        const ledgerBefore = await refundLedger();
+        await fixture.db
+          .update(schema.bookingRefundItems)
+          .set({ requestPayload: "{}" })
+          .where(eq(schema.bookingRefundItems.splitId, 501));
+        const own = provider.byId[`re_${payerA.payment_intent}`];
+        await refundEvent("refund.failed", "evt_corrupt_other_failed", {
+          ...own,
+          id: "re_corrupt_other",
+          status: "failed",
+        });
+        expect(await shownRefundA()).toBe(reviewed.refundAmount);
+        own.status = "failed";
+        await refundEvent("refund.failed", "evt_corrupt_own_failed");
+        await refundEvent("refund.failed", "evt_corrupt_own_redelivery");
+        expect((await splitItems())[0]).toMatchObject({
+          status: "review_required",
+          errorCode: "refund_after_lost_dispute",
+          refundId: reviewed.refundId,
+          providerStatus: "failed",
+        });
+        expect(await shownRefundA()).toBe(0);
+        expect(await receiptA()).toBe(reviewed.refundAmount);
+        expect(await refundLedger()).toEqual(ledgerBefore);
+        expect(await reviewCodes()).toEqual([
+          "refund_after_lost_dispute",
+          "invalid_refund_request",
+          "provider_refund_conflict",
         ]);
         expect(provider.create).toHaveBeenCalledTimes(1);
       });
