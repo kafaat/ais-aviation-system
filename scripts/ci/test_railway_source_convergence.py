@@ -228,10 +228,17 @@ class ConvergenceTest(unittest.TestCase):
 
     def test_cli_rejects_growth_after_descriptor_size_check(self):
         # The file becomes oversized between the descriptor check and read.
-        with patch("railway_source_convergence.os.fstat",
-                   return_value=SimpleNamespace(st_mode=stat.S_IFREG, st_size=1)):
-            code, out, err = self.run_cli(" " * 2_000_001)
-        self.assertEqual((code, out, err.strip()), (1, "", "EVIDENCE_TOO_LARGE"))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "evidence.json"
+            path.write_bytes(b" " * 2_000_001)
+            out, err = io.StringIO(), io.StringIO()
+            with (patch("railway_source_convergence.os.fstat",
+                        return_value=SimpleNamespace(st_mode=stat.S_IFREG, st_size=1)),
+                  contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
+                code = main(["--evidence", str(path), "--source-sha", SHA,
+                             "--expected-checks", str(EXPECTED)])
+            self.assertEqual((code, out.getvalue(), err.getvalue().strip()),
+                             (1, "", "EVIDENCE_TOO_LARGE"))
 
     def test_requires_source_bound_check_count(self):
         self.reject(("run", "summary", "acceptance", "passed"), 1, "SUITE_FAILED")
