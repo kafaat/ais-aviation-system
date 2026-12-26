@@ -19,6 +19,7 @@ from railway_source_convergence import (
 )
 
 SHA = "a" * 40
+EXPECTED = 172
 
 
 def fixture():
@@ -37,7 +38,8 @@ def fixture():
     summary = {"runner": "railway-acceptance", "source": SHA, "environment": "production",
                "exitCode": 0, "failures": [], "cause": None,
                "acceptance": {"completed": True, "passed": 172, "skipped": 0,
-                              "providerCalls": 0, "failedCheck": None},
+                              "providerCalls": 0, "failedCheck": None,
+                              "database": "real MySQL", "cache": "real Redis"},
                "gates": {"login": {"status": "passed"}}, "cleanup": {"mysql": "dropped", "redis": "flushed"}}
     return {"before": before, "after": after, "run": {"deploymentId": rows["ais-acceptance"]["id"],
             "startedAt": "2026-12-21T18:03:00Z", "endedAt": "2026-12-21T18:04:00Z", "summary": summary}}
@@ -45,7 +47,7 @@ def fixture():
 
 class ConvergenceTest(unittest.TestCase):
     def test_valid(self):
-        receipt = verify(fixture(), SHA)
+        receipt = verify(fixture(), SHA, EXPECTED)
         self.assertEqual(receipt["acceptancePassed"], 172)
         self.assertFalse(receipt["productionCertified"])
 
@@ -56,7 +58,7 @@ class ConvergenceTest(unittest.TestCase):
             parent = parent[key]
         parent[path[-1]] = value
         with self.assertRaisesRegex(EvidenceError, code):
-            verify(evidence, SHA)
+            verify(evidence, SHA, EXPECTED)
 
     def test_old_auth_at_start(self):
         self.reject(("before", "latest", "ais-auth", "meta", "commitHash"), "b" * 40, "SOURCE_MISMATCH")
@@ -139,13 +141,13 @@ class ConvergenceTest(unittest.TestCase):
         with self.assertRaisesRegex(EvidenceError, "EVIDENCE_TOO_DEEP"):
             load_evidence("[" * 200_000)
 
-    def run_cli(self, text, sha=SHA):
+    def run_cli(self, text, sha=SHA, expected=EXPECTED):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "evidence.json"
             path.write_text(text, encoding="utf-8")
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = main(["--evidence", str(path), "--source-sha", sha])
+                code = main(["--evidence", str(path), "--source-sha", sha, "--expected-checks", str(expected)])
         return code, out.getvalue(), err.getvalue()
 
     def test_cli_passes_valid_evidence(self):
@@ -169,9 +171,44 @@ class ConvergenceTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(err.strip(), "EVIDENCE_TOO_LARGE")
 
+    def test_requires_source_bound_check_count(self):
+        self.reject(("run", "summary", "acceptance", "passed"), 1, "SUITE_FAILED")
+        self.reject(("run", "summary", "acceptance", "passed"), 173, "SUITE_FAILED")
+        for value in (0, -1, True, None):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(EvidenceError, "INVALID_EXPECTED_CHECKS"):
+                    verify(fixture(), SHA, value)
+
+    def test_live_services_must_be_proven(self):
+        for field in ("database", "cache"):
+            for value in (None, "not verified"):
+                self.reject(("run", "summary", "acceptance", field), value, "LIVE_SERVICES_NOT_VERIFIED")
+
+    def test_deployment_id_cannot_identify_two_services(self):
+        evidence = fixture()
+        for name in ("before", "after"):
+            latest = evidence[name]["latest"]
+            latest["ais-auth"]["id"] = latest["ais-web"]["id"]
+        with self.assertRaisesRegex(EvidenceError, "DUPLICATE_DEPLOYMENT_ID"):
+            verify(evidence, SHA, EXPECTED)
+
+    def test_timing_must_prove_strict_order(self):
+        self.reject(("run", "endedAt"), "2026-12-21T18:03:00Z", "ACCEPTANCE_OUTSIDE_OBSERVATIONS")
+        self.reject(("before", "observedAt"), "2026-12-21T18:03:00Z", "ACCEPTANCE_OUTSIDE_OBSERVATIONS")
+        evidence = fixture()
+        evidence["after"]["observedAt"] = evidence["run"]["endedAt"]
+        evidence["after"]["latest"]["ais-acceptance"]["updatedAt"] = evidence["run"]["endedAt"]
+        with self.assertRaisesRegex(EvidenceError, "ACCEPTANCE_OUTSIDE_OBSERVATIONS"):
+            verify(evidence, SHA, EXPECTED)
+
+    def test_nonstandard_json_numbers_are_rejected(self):
+        for token in ("NaN", "Infinity", "-Infinity"):
+            code, out, err = self.run_cli('{"value":' + token + '}')
+            self.assertEqual((code, out, err.strip()), (1, "", "INVALID_JSON_CONSTANT"))
+
     def test_invalid_source(self):
         with self.assertRaisesRegex(EvidenceError, "INVALID_SOURCE_SHA"):
-            verify(fixture(), "main")
+            verify(fixture(), "main", EXPECTED)
 
 
 if __name__ == "__main__":

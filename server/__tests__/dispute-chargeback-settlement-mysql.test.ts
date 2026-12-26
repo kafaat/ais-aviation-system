@@ -36,6 +36,8 @@ const provider = vi.hoisted(() => ({
   refund: null as any,
   create: null as any,
   byId: {} as Record<string, any>,
+  // The whole refund list, in order, when it is more than the last refund.
+  history: null as any[] | null,
   // Runs as a provider refund list is read.
   beforeList: (async () => undefined) as () => Promise<unknown>,
 }));
@@ -48,8 +50,8 @@ vi.mock("../stripe", () => ({
       list: (params: { payment_intent?: string }) => ({
         async *[Symbol.asyncIterator]() {
           await provider.beforeList();
-          if (provider.refund?.payment_intent === params.payment_intent)
-            yield provider.refund;
+          for (const refund of provider.history ?? [provider.refund])
+            if (refund?.payment_intent === params.payment_intent) yield refund;
         },
       }),
     },
@@ -59,6 +61,8 @@ vi.mock("../_core/middleware/procedure-rate-limit", () => ({
   enforceProcedureRateLimit: vi.fn(),
 }));
 import { processStripeEvent } from "../webhooks/stripe";
+import { recordEvent } from "../services/outbox.service";
+import { recordReviewConflict } from "../services/split-refund-review.service";
 import { createRefund } from "../services/refunds.service";
 import {
   getSplitRefundCancellation,
@@ -375,6 +379,7 @@ nativeDescribe.sequential(
       provider.db = fixture.db;
       provider.refund = null;
       provider.byId = {};
+      provider.history = null;
       provider.beforeList = async () => undefined;
       provider.create = vi.fn(async (request: any) => {
         provider.refund = {
@@ -1542,9 +1547,12 @@ nativeDescribe.sequential(
           });
           expect(await shownRefundA()).toBe(0);
           expect(await receiptA()).toBe(reviewed.refundAmount);
-          expect(await reviewCodes()).toEqual([
-            "refund_after_lost_dispute",
-            "provider_refund_conflict",
+          expect(await reviewEvents()).toEqual([
+            expect.objectContaining({ code: "refund_after_lost_dispute" }),
+            expect.objectContaining({
+              code: "provider_refund_conflict",
+              conflictingRefundId: own.id,
+            }),
           ]);
         }
       );
@@ -1584,6 +1592,205 @@ nativeDescribe.sequential(
             conflictingRefundId: "re_n1_listed",
           }),
         ]);
+      });
+
+      // The same overtaken history read, by what the provider's list holds.
+      // `own` is the share's refund; a refund with the share's metadata is a
+      // second one made for the same share.
+      it.each([
+        {
+          case: "two other refunds, each reported",
+          list: (own: any) => [
+            own,
+            { ...own, id: "re_n1_first", metadata: {} },
+            { ...own, id: "re_n1_second", metadata: {} },
+          ],
+          reported: ["re_n1_first", "re_n1_second"],
+        },
+        {
+          case: "a second refund for the share after its own",
+          list: (own: any) => [own, { ...own, id: "re_n1_twin" }],
+          reported: ["re_n1_twin"],
+        },
+        {
+          case: "a second refund for the share before its own",
+          list: (own: any) => [{ ...own, id: "re_n1_twin" }, own],
+          reported: ["re_n1_twin"],
+        },
+        {
+          case: "a pending refund reported, a canceled and a failed one not",
+          list: (own: any) => [
+            own,
+            ...["canceled", "pending", "failed"].map(status => ({
+              ...own,
+              id: `re_n1_${status}`,
+              status,
+              metadata: {},
+            })),
+          ],
+          reported: ["re_n1_pending"],
+        },
+        {
+          case: "as many refunds as one read checks, with nothing to report",
+          list: (own: any) => [
+            own,
+            ...Array.from({ length: 999 }, (_, i) => ({
+              ...own,
+              id: `re_n1_failed_${i}`,
+              status: "failed",
+              metadata: {},
+            })),
+          ],
+          reported: [],
+        },
+        {
+          case: "more refunds than one read checks, reported with no refund id",
+          list: (own: any) => [
+            own,
+            ...Array.from({ length: 1000 }, (_, i) => ({
+              ...own,
+              id: `re_n1_failed_${i}`,
+              status: "failed",
+              metadata: {},
+            })),
+          ],
+          reported: [null],
+        },
+      ])(
+        "N1: a history read that the lost close overtook finds $case",
+        async ({ list, reported }) => {
+          await splitFunding();
+          await reserveSplitCancellation();
+          lostResponse();
+          await resumeA(customer);
+          const own = provider.refund;
+          provider.history = list(own);
+          provider.beforeList = async () => {
+            provider.beforeList = async () => undefined;
+            await refundEvent("refund.updated", "evt_n1_history_settled", own);
+            await close("lost", payerA, "evt_n1_history_lost");
+          };
+          later(61);
+          await resumeA(admin);
+          expect((await splitItems())[0]).toMatchObject({
+            status: "review_required",
+            errorCode: "refund_after_lost_dispute",
+            refundId: own.id,
+          });
+          const [finance, ...conflicts] = await reviewEvents();
+          expect(finance.code).toBe("refund_after_lost_dispute");
+          expect(conflicts).toEqual(
+            reported.map(conflictingRefundId =>
+              expect.objectContaining({
+                splitId: 501,
+                code: "provider_refund_conflict",
+                conflictingRefundId,
+              })
+            )
+          );
+        }
+      );
+
+      it("N1: one conflict on two shares is one event per share, each with its own share, tenant and UUID", async () => {
+        await splitFunding();
+        await reserveSplitCancellation();
+        const [booking] = await fixture.db
+          .select()
+          .from(schema.bookings)
+          .where(eq(schema.bookings.id, 71));
+        const items = await fixture.db
+          .select()
+          .from(schema.bookingRefundItems)
+          .orderBy(schema.bookingRefundItems.splitId);
+        expect(items.map(item => item.splitId)).toEqual([501, 502]);
+        // Many ids, so that a malformed UUID cannot pass by chance.
+        const refundIds = [
+          null,
+          ...Array.from({ length: 40 }, (_, i) => `re_${i}`),
+        ];
+        await fixture.db.transaction(async tx => {
+          for (const refundId of refundIds)
+            for (const item of items)
+              await recordReviewConflict(
+                tx as never,
+                booking,
+                item,
+                "provider_refund_conflict",
+                refundId
+              );
+        });
+        const rows = await fixture.db
+          .select()
+          .from(schema.outbox)
+          .where(
+            eq(schema.outbox.eventType, "booking.split_refund_item_review")
+          )
+          .orderBy(schema.outbox.id);
+        expect(rows.map(row => row.payload)).toEqual(
+          refundIds.flatMap(conflictingRefundId =>
+            items.map(item => ({
+              bookingId: 71,
+              splitId: item.splitId,
+              requestId: item.id,
+              code: "provider_refund_conflict",
+              conflictingRefundId,
+            }))
+          )
+        );
+        for (const row of rows) {
+          expect(row).toMatchObject({
+            tenantId: 3,
+            aggregateType: "booking",
+            aggregateId: "71",
+          });
+          expect(row.eventId).toMatch(
+            /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+          );
+        }
+      });
+
+      it("N1: an event recorded again under its id leaves the first row as it is, while pending and once published", async () => {
+        const eventId = "00000000-0000-8000-8000-0000000000a1";
+        const record = (code: string) =>
+          fixture.db.transaction(tx =>
+            recordEvent(tx, {
+              eventId,
+              aggregateType: "booking",
+              aggregateId: 71,
+              tenantId: 3,
+              eventType: "booking.split_refund_item_review",
+              payload: {
+                bookingId: 71,
+                splitId: 501,
+                requestId: smallId,
+                code,
+                conflictingRefundId: "re_n1_published",
+              },
+            })
+          );
+        const rows = () =>
+          fixture.db
+            .select()
+            .from(schema.outbox)
+            .where(eq(schema.outbox.eventId, eventId));
+        expect(await record("first")).toBe(eventId);
+        const pending = await rows();
+        expect(pending).toEqual([
+          expect.objectContaining({
+            status: "pending",
+            payload: expect.objectContaining({ code: "first" }),
+          }),
+        ]);
+        expect(await record("second")).toBe(eventId);
+        expect(await rows()).toEqual(pending);
+        await fixture.db
+          .update(schema.outbox)
+          .set({ status: "published", attempts: 1, publishedAt: now })
+          .where(eq(schema.outbox.eventId, eventId));
+        const published = await rows();
+        expect(published).toHaveLength(1);
+        expect(await record("third")).toBe(eventId);
+        expect(await rows()).toEqual(published);
       });
 
       it("N1: two events for one conflicting refund, delivered at the same time, are reported once", async () => {

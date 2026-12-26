@@ -15,6 +15,8 @@ provider-isolation, migration or independent lab gates.
 
 - Independently establish the intended full main SHA and exact staging project
   and environment IDs. Do not copy a SHA from an unverified summary.
+  Independently establish the complete acceptance check count for that exact
+  source SHA; do not derive the expected count from the submitted evidence.
 - While the exact acceptance deployment is pending and **before** its process
   begins, read the latest deployment for each of ais-web, ais-auth, ais-worker,
   ais-migrate and ais-acceptance, without a SUCCESS filter. Require the four
@@ -43,7 +45,7 @@ provider-isolation, migration or independent lab gates.
 Run from the repository root:
 
 ```sh
-python scripts/ci/railway_source_convergence.py --evidence /path/to/evidence.json --source-sha "$EXPECTED_SHA"
+python scripts/ci/railway_source_convergence.py --evidence /path/to/evidence.json --source-sha "$EXPECTED_SHA" --expected-checks "$EXPECTED_CHECKS"
 python -m unittest discover -s scripts/ci -p 'test_railway_source_convergence.py'
 ```
 
@@ -58,3 +60,9 @@ could hide a failing field, and nesting deep enough to exhaust the parser is
 rejected as `EVIDENCE_TOO_DEEP`. `summary.environment` must be `production`:
 that is the name of the Railway environment inside the `ais-aviation-staging`
 project, not a production deployment.
+
+The validator requires the exact independently established check count, explicit
+real MySQL and real Redis results, distinct deployment identities, strictly
+ordered snapshots and a positive-duration run. Non-standard JSON constants
+(NaN and Infinity) are rejected. If the expected count or timestamp precision
+is unavailable, do not accept the evidence.

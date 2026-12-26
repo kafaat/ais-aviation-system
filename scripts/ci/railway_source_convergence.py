@@ -76,17 +76,19 @@ def snapshot(value, sha, *, before):
         else:
             require(status == "SUCCESS", "SERVICE_NOT_SUCCESSFUL")
         result[name] = (identity, created, updated)
+    require(len({entry[0] for entry in result.values()}) == len(result), "DUPLICATE_DEPLOYMENT_ID")
     return observed, result
 
 
-def verify(evidence, sha):
+def verify(evidence, sha, expected_checks):
+    require(type(expected_checks) is int and expected_checks > 0, "INVALID_EXPECTED_CHECKS")
     require(isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha), "INVALID_SOURCE_SHA")
     evidence = obj(evidence)
     before_at, before = snapshot(evidence.get("before"), sha, before=True)
     after_at, after = snapshot(evidence.get("after"), sha, before=False)
     run = obj(evidence.get("run"))
     start, end = stamp(run.get("startedAt")), stamp(run.get("endedAt"))
-    require(before_at <= start <= end <= after_at, "ACCEPTANCE_OUTSIDE_OBSERVATIONS")
+    require(before_at < start < end < after_at, "ACCEPTANCE_OUTSIDE_OBSERVATIONS")
     for name in SERVICES:
         require(before[name][:2] == after[name][:2], "DEPLOYMENT_CHANGED")
         if name != "ais-acceptance":
@@ -101,10 +103,12 @@ def verify(evidence, sha):
             and summary.get("failures") == [] and "cause" in summary and summary["cause"] is None,
             "ACCEPTANCE_FAILED")
     suite = obj(summary.get("acceptance"))
-    require(suite.get("completed") is True and type(suite.get("passed")) is int and suite["passed"] > 0
+    require(suite.get("completed") is True and type(suite.get("passed")) is int and suite["passed"] == expected_checks
             and type(suite.get("skipped")) is int and suite["skipped"] == 0
             and type(suite.get("providerCalls")) is int and suite["providerCalls"] == 0
             and "failedCheck" in suite and suite["failedCheck"] is None, "SUITE_FAILED")
+    require(suite.get("database") == "real MySQL" and suite.get("cache") == "real Redis",
+            "LIVE_SERVICES_NOT_VERIFIED")
     require(obj(obj(summary.get("gates")).get("login")).get("status") == "passed", "LOGIN_FAILED")
     cleanup = obj(summary.get("cleanup"))
     require(cleanup.get("mysql") == "dropped" and cleanup.get("redis") == "flushed", "CLEANUP_FAILED")
@@ -121,10 +125,14 @@ def _unique_keys(pairs):
     return dict(pairs)
 
 
+def _reject_constant(_value):
+    raise EvidenceError("INVALID_JSON_CONSTANT")
+
+
 def load_evidence(text):
     """Parse evidence strictly: a repeated key could hide a failing value."""
     try:
-        return json.loads(text, object_pairs_hook=_unique_keys)
+        return json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_reject_constant)
     except RecursionError:
         raise EvidenceError("EVIDENCE_TOO_DEEP") from None
     except (EvidenceError, json.JSONDecodeError):
@@ -138,10 +146,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence", required=True, type=Path)
     parser.add_argument("--source-sha", required=True)
+    parser.add_argument("--expected-checks", required=True, type=int,
+                        help="Check count independently established for the exact source SHA")
     args = parser.parse_args(argv)
     try:
         require(args.evidence.stat().st_size <= 2_000_000, "EVIDENCE_TOO_LARGE")
-        result = verify(load_evidence(args.evidence.read_text(encoding="utf-8")), args.source_sha)
+        result = verify(load_evidence(args.evidence.read_text(encoding="utf-8")), args.source_sha, args.expected_checks)
     except (OSError, UnicodeError, json.JSONDecodeError, EvidenceError) as exc:
         print(str(exc) if isinstance(exc, EvidenceError) else "EVIDENCE_UNREADABLE", file=sys.stderr)
         return 1
