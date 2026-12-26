@@ -21,6 +21,7 @@ from railway_source_convergence import (
     EvidenceError,
     load_evidence,
     main,
+    read_evidence,
     verify,
 )
 
@@ -213,6 +214,25 @@ class ConvergenceTest(unittest.TestCase):
                     )
                     self.assertEqual((result.returncode, result.stdout, result.stderr.strip()),
                                      (1, "", "EVIDENCE_UNREADABLE"))
+
+    def test_special_path_is_rejected_before_open(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("railway_source_convergence.os.open",
+                       side_effect=AssertionError("special file opened")):
+                with self.assertRaisesRegex(EvidenceError, "EVIDENCE_UNREADABLE"):
+                    read_evidence(Path(tmp))
+
+    def test_opened_descriptor_is_checked_after_path_replacement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "evidence.json"
+            path.write_text(json.dumps(fixture()), encoding="utf-8")
+            # Substitute a directory descriptor after the regular path check.
+            fd = os.open(tmp, os.O_RDONLY)
+            with patch("railway_source_convergence.os.open", return_value=fd):
+                with self.assertRaisesRegex(EvidenceError, "EVIDENCE_UNREADABLE"):
+                    read_evidence(path)
+            with self.assertRaises(OSError):
+                os.fstat(fd)
 
     def test_cli_uses_expected_checks_argument(self):
         code, out, err = self.run_cli(json.dumps(fixture()), expected=EXPECTED + 1)
