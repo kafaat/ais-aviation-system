@@ -98,5 +98,66 @@ class Cap01MatrixTest(unittest.TestCase):
                 self.assertIn('CAP-01', result.stderr)
 
 
+    def assert_rejected(self, result, reason):
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("AssertionError: " + reason, result.stderr)
+
+    def test_cap_status_drift(self):
+        for target in ("ledger", "matrix", "both"):
+            with self.subTest(target=target):
+                def edit_docs(root):
+                    if target in ("ledger", "both"):
+                        ledger = json.loads((root / LEDGER).read_text())
+                        next(r for r in ledger["findings"] if r["id"] == "CAP-01")["status"] = "blocked"
+                        (root / LEDGER).write_text(json.dumps(ledger))
+                    if target in ("matrix", "both"):
+                        matrix = json.loads((root / MATRIX).read_text())
+                        matrix["status"] = "blocked"
+                        (root / MATRIX).write_text(json.dumps(matrix))
+                self.assert_rejected(self.run_guard(edit_docs=edit_docs), "CAP-01: unexpected status")
+
+    def test_acceptance_run_alone_is_refused(self):
+        def edit_docs(root):
+            ledger = json.loads((root / LEDGER).read_text())
+            cap = next(r for r in ledger["findings"] if r["id"] == "CAP-01")
+            cap["acceptance_run"] = "https://github.com/kafaat/ais-aviation-system/actions/runs/1"
+            (root / LEDGER).write_text(json.dumps(ledger))
+        self.assert_rejected(self.run_guard(edit_docs=edit_docs), "CAP-01: unearned acceptance")
+
+    def test_finding_identity_is_checked(self):
+        self.assert_rejected(self.run_guard(lambda m: m.update(finding="OTHER")), "CAP-01: unexpected promotion")
+
+    def test_nonzero_promotion_count_is_refused(self):
+        self.assert_rejected(self.run_guard(lambda m: m.update(availability_promotions=1)), "CAP-01: unexpected promotion")
+
+    def test_boolean_verified_count_is_refused(self):
+        def edit_docs(root):
+            ledger = json.loads((root / LEDGER).read_text())
+            ledger["report_catalog"]["promotions_verified"] = False
+            (root / LEDGER).write_text(json.dumps(ledger))
+        self.assert_rejected(self.run_guard(edit_docs=edit_docs), "CAP-01: invalid verified count")
+
+    def test_expected_total_is_checked(self):
+        def edit_docs(root):
+            ledger = json.loads((root / LEDGER).read_text())
+            ledger["report_catalog"]["expected_total"] = 98
+            (root / LEDGER).write_text(json.dumps(ledger))
+        self.assert_rejected(self.run_guard(edit_docs=edit_docs), "CAP-01: ledger total drift")
+
+    def test_same_size_wrong_id_set_is_refused(self):
+        self.assert_rejected(
+            self.run_guard(lambda m: m["rows"][0].update(id=10000)),
+            "CAP-01: incomplete or duplicate source matrix",
+        )
+
+    def test_false_like_promotion_is_not_boolean_false(self):
+        for value in (0, None, "", "false"):
+            with self.subTest(value=value):
+                self.assert_rejected(
+                    self.run_guard(lambda m: m["rows"][0].update(promoted=value)),
+                    "CAP-01: unearned row promotion",
+                )
+
+
 if __name__ == '__main__':
     unittest.main()
