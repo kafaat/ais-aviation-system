@@ -78,12 +78,13 @@ open_reports = {row["id"]: row for row in report_rows if row["availability"] != 
 source_rows = matrix["rows"]
 assert all(type(row["id"]) is int for row in source_rows), "CAP-01: invalid report ID"
 assert len(source_rows) == len(open_reports) and {row["id"] for row in source_rows} == set(open_reports), "CAP-01: incomplete or duplicate source matrix"
-assert matrix["required_nonavailable"] == sum(scope[str(i)] == "required" for i in open_reports), "CAP-01: required count drift"
+required_nonavailable = sum(scope[str(i)] == "required" for i in open_reports)
+assert matrix["required_nonavailable"] == required_nonavailable, "CAP-01: required count drift"
 for row in source_rows:
     report = open_reports[row["id"]]
     assert (row["title"], row["availability"], row["product_scope"]) == (report["title"], report["availability"], scope[str(row["id"])]), "CAP-01: source row drift"
     assert row["promoted"] is False, "CAP-01: unearned row promotion"
     for key in ("remaining", "acceptance_criterion"):
         assert isinstance(row.get(key), str) and row[key].strip(), f"CAP-01: missing {key}"
-print("PASS: 63 CAP-01 source obligations, including 26 required; no availability promotion")
-print("PASS: 38 distinct gaps, evidence guards, and 99 source-honest report classifications")
+print(f"PASS: {len(open_reports)} CAP-01 source obligations, including {required_nonavailable} required; no availability promotion")
+print(f"PASS: {len(rows)} distinct gaps, evidence guards, and {len(report_rows)} source-honest report classifications")
