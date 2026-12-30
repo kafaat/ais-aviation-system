@@ -22,3 +22,7 @@ f247762a582e88b31b4461e89da0640323176067:server/__tests__/baggage-registration-a
 # Current evidence separates file paths from digests. Ignore only these immutable findings.
 3aca7f4a374e13ae1a684321c86507469c93ae42:docs/remediation/forensic-evidence-20261105/identity-consumers-native.json:generic-api-key:50
 3aca7f4a374e13ae1a684321c86507469c93ae42:docs/remediation/forensic-evidence-20261105/identity-consumers-native.json:generic-api-key:61
+
+# Railway service id (not a credential) in #459's first commit, beside the
+# service name "ais-auth". The ids now live in scripts/ci/railway_staging_services.json.
+f62608981fe9e3cf88e3a594ea57aead06e96367:scripts/ci/railway_source_convergence.py:generic-api-key:21
