@@ -2,7 +2,7 @@
 
 ## What's Changed in v1.46.0
 
-<!-- ais-release-source: 069fd0313c18660c7150cdff1f2adb578e7fc9f8 -->
+<!-- ais-release-source: 575c2ad2a8ee84799ba582e4f5cdfb5cc290b083 -->
 <!-- ais-release-notes:start -->
 
 ### Features
@@ -78,6 +78,7 @@
 - chore(deps): bump the npm-compatible group with 32 updates (afc9555c)
 - chore(deps): bump the auth-compatible group (ede599e0)
 - chore(deps): bump the contracts-compatible group (e4fc8e64)
+- chore(ci): bump codecov/codecov-action (6dbaea90)
 
 ### Other Changes
 
@@ -179,7 +180,10 @@
 - Merge pull request #465: keep a lost-dispute finance review when the provider history is empty (040a8174)
 - Merge pull request #469 from kafaat/dependabot/pip/scripts/contracts/contracts-compatible-c4dd2194dd (d2d71f8e)
 - Merge branch 'main' into dependabot/pip/auth-service/auth-compatible-5bd75c1173 (b1b5c5c2)
+- Merge branch 'main' into dependabot/github_actions/actions-compatible-bbfbebd1b7 (9f7c46c6)
 - Merge pull request #468 from kafaat/dependabot/pip/auth-service/auth-compatible-5bd75c1173 (069fd031)
+- Merge branch 'main' into dependabot/github_actions/actions-compatible-bbfbebd1b7 (383eafaf)
+- Merge pull request #470 from kafaat/dependabot/github_actions/actions-compatible-bbfbebd1b7 (575c2ad2)
 
 **Full Changelog**: https://github.com/kafaat/ais-aviation-system/compare/v1.45.5...v1.46.0
 
