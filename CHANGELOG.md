@@ -2,7 +2,7 @@
 
 ## What's Changed in v1.46.0
 
-<!-- ais-release-source: 040a8174293f3a31f995f1d9912e63020c6a6698 -->
+<!-- ais-release-source: d2d71f8e7fcf5ba606a3942ab81427a9c6ee175a -->
 <!-- ais-release-notes:start -->
 
 ### Features
@@ -76,6 +76,7 @@
 - chore(deps): bump the contracts-compatible group (7dd36f5b)
 - chore(ci): bump github/codeql-action/upload-sarif (72c81fd6)
 - chore(deps): bump the npm-compatible group with 32 updates (afc9555c)
+- chore(deps): bump the contracts-compatible group (e4fc8e64)
 
 ### Other Changes
 
@@ -175,6 +176,7 @@
 - test(refunds): cover the review notes on split refund conflict reports (98b30bd7)
 - Merge pull request #463 from kafaat/claude/refund-conflict-review-notes (fd204000)
 - Merge pull request #465: keep a lost-dispute finance review when the provider history is empty (040a8174)
+- Merge pull request #469 from kafaat/dependabot/pip/scripts/contracts/contracts-compatible-c4dd2194dd (d2d71f8e)
 
 **Full Changelog**: https://github.com/kafaat/ais-aviation-system/compare/v1.45.5...v1.46.0
 
