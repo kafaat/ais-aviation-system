@@ -5,6 +5,10 @@ import re
 from collections import Counter
 from pathlib import Path
 
+# Assertions are the existing evidence contract; never silently skip them.
+if not __debug__:
+    raise SystemExit("CAP-01: optimized Python disables evidence validation")
+
 root = Path(__file__).resolve().parents[2]
 ledger = json.loads((root / "docs/remediation/coverage-closure-ledger.json").read_text())
 catalog = json.loads((root / "docs/audits/reporting-completion-20261104/catalog.json").read_text())
@@ -50,4 +54,26 @@ for report_id, value in scope.items():
 assert catalog["counts"]["product_scope"] == dict(Counter(scope.values()))
 for row in report_rows:
     assert "product_scope" not in row, "product_scope lives in the catalog map, not on the row the source-truth test compares"
+# CAP-01 source matrix must account for each unavailable definition exactly
+# once. A matrix entry is an unmet obligation, not a promotion or receipt.
+matrix = json.loads((root / "docs/remediation/2026-12-04-report-source-matrix.json").read_text())
+cap = next(row for row in rows if row["id"] == "CAP-01")
+assert cap["status"] == matrix["status"] == "partial", "CAP-01: unexpected status"
+assert cap.get("accepted_sha") is None and cap.get("acceptance_run") is None, "CAP-01: unearned acceptance"
+assert matrix["finding"] == "CAP-01" and matrix["availability_promotions"] == 0, "CAP-01: unexpected promotion"
+assert matrix["counts"] == catalog["counts"], "CAP-01: catalog counts drift"
+assert {key: catalog["counts"][key] for key in counts} == dict(counts), "CAP-01: declared catalog counts drift from actual rows"
+assert {key: ledger["report_catalog"][key] for key in counts} == dict(counts), "CAP-01: ledger counts drift from actual rows"
+assert ledger["report_catalog"]["expected_total"] == len(report_rows), "CAP-01: ledger total drift"
+open_reports = {row["id"]: row for row in report_rows if row["availability"] != "available"}
+source_rows = matrix["rows"]
+assert len(source_rows) == len(open_reports) and {row["id"] for row in source_rows} == set(open_reports), "CAP-01: incomplete or duplicate source matrix"
+assert matrix["required_nonavailable"] == sum(scope[str(i)] == "required" for i in open_reports), "CAP-01: required count drift"
+for row in source_rows:
+    report = open_reports[row["id"]]
+    assert (row["title"], row["availability"], row["product_scope"]) == (report["title"], report["availability"], scope[str(row["id"])]), "CAP-01: source row drift"
+    assert row["promoted"] is False, "CAP-01: unearned row promotion"
+    for key in ("remaining", "acceptance_criterion"):
+        assert isinstance(row.get(key), str) and row[key].strip(), f"CAP-01: missing {key}"
+print("PASS: 63 CAP-01 source obligations, including 26 required; no availability promotion")
 print("PASS: 38 distinct gaps, evidence guards, and 99 source-honest report classifications")
