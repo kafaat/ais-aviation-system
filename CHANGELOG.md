@@ -2,7 +2,7 @@
 
 ## What's Changed in v1.46.0
 
-<!-- ais-release-source: 575c2ad2a8ee84799ba582e4f5cdfb5cc290b083 -->
+<!-- ais-release-source: 51313c98b8b68e733108f6cb1add7d0b2c178c5f -->
 <!-- ais-release-notes:start -->
 
 ### Features
@@ -79,6 +79,7 @@
 - chore(deps): bump the auth-compatible group (ede599e0)
 - chore(deps): bump the contracts-compatible group (e4fc8e64)
 - chore(ci): bump codecov/codecov-action (6dbaea90)
+- chore(deps): bump the npm-compatible group with 14 updates (cc0b406e)
 
 ### Other Changes
 
@@ -181,9 +182,13 @@
 - Merge pull request #469 from kafaat/dependabot/pip/scripts/contracts/contracts-compatible-c4dd2194dd (d2d71f8e)
 - Merge branch 'main' into dependabot/pip/auth-service/auth-compatible-5bd75c1173 (b1b5c5c2)
 - Merge branch 'main' into dependabot/github_actions/actions-compatible-bbfbebd1b7 (9f7c46c6)
+- Merge branch 'main' into dependabot/npm_and_yarn/npm-compatible-84aa08a720 (6cf2980a)
 - Merge pull request #468 from kafaat/dependabot/pip/auth-service/auth-compatible-5bd75c1173 (069fd031)
 - Merge branch 'main' into dependabot/github_actions/actions-compatible-bbfbebd1b7 (383eafaf)
+- Merge branch 'main' into dependabot/npm_and_yarn/npm-compatible-84aa08a720 (1327f38f)
 - Merge pull request #470 from kafaat/dependabot/github_actions/actions-compatible-bbfbebd1b7 (575c2ad2)
+- Merge branch 'main' into dependabot/npm_and_yarn/npm-compatible-84aa08a720 (2d8908d2)
+- Merge pull request #471 from kafaat/dependabot/npm_and_yarn/npm-compatible-84aa08a720 (51313c98)
 
 **Full Changelog**: https://github.com/kafaat/ais-aviation-system/compare/v1.45.5...v1.46.0
 
