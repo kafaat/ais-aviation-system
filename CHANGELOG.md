@@ -2,7 +2,7 @@
 
 ## What's Changed in v1.46.0
 
-<!-- ais-release-source: 51313c98b8b68e733108f6cb1add7d0b2c178c5f -->
+<!-- ais-release-source: 37e13970cebe3b1d351ae4bfe51c2553399d6f51 -->
 <!-- ais-release-notes:start -->
 
 ### Features
@@ -50,6 +50,7 @@
 - fix(refunds): retain lost-dispute review on corrupt frozen requests (ad3d832d)
 - fix(refunds): retain verified refund reversal on corrupt request and format regression tests (e0127d78)
 - fix(refunds): bind reconciliation identity and await independent worker receipts (a8269028)
+- fix(deps): clear the js-yaml high advisory GHSA-2xrw-5p2q-h55j (cd2ded80)
 
 ### Documentation
 
@@ -189,6 +190,8 @@
 - Merge pull request #470 from kafaat/dependabot/github_actions/actions-compatible-bbfbebd1b7 (575c2ad2)
 - Merge branch 'main' into dependabot/npm_and_yarn/npm-compatible-84aa08a720 (2d8908d2)
 - Merge pull request #471 from kafaat/dependabot/npm_and_yarn/npm-compatible-84aa08a720 (51313c98)
+- style(deps): indent the js-yaml override like its neighbours (bde29b7d)
+- Merge pull request #473 from kafaat/fix/js-yaml-ghsa-2xrw (37e13970)
 
 **Full Changelog**: https://github.com/kafaat/ais-aviation-system/compare/v1.45.5...v1.46.0
 
