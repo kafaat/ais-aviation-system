@@ -91,7 +91,8 @@ def snapshot(value, sha, *, before):
 
 def verify(evidence, sha, expected_checks):
     require(type(expected_checks) is int and expected_checks > 0, "INVALID_EXPECTED_CHECKS")
-    require(isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha), "INVALID_SOURCE_SHA")
+    require(isinstance(sha, str) and sha != "0" * 40
+            and re.fullmatch(r"[0-9a-f]{40}", sha), "INVALID_SOURCE_SHA")
     evidence = obj(evidence)
     before_at, before = snapshot(evidence.get("before"), sha, before=True)
     after_at, after = snapshot(evidence.get("after"), sha, before=False)

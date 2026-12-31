@@ -14,7 +14,8 @@ provider-isolation, migration or independent lab gates.
 ## Evidence acquisition (operator or existing trusted controller)
 
 - Independently establish the intended full main SHA and exact staging project
-  and environment IDs. Do not copy a SHA from an unverified summary.
+  and environment IDs. Reject the all-zero Git object ID. Do not copy a SHA
+  from an unverified summary.
   Independently establish the complete acceptance check count for that exact
   source SHA; do not derive the expected count from the submitted evidence.
 - While the exact acceptance deployment is pending and **before** its process

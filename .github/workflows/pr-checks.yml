@@ -167,3 +167,7 @@ jobs:
           persist-credentials: false
       - name: Validate closure ledger against reporting catalog
         run: python3 scripts/ci/check_gap_closure_ledger.py
+      - name: Check source convergence and CAP-01 evidence contracts
+        run: |
+          PYTHONPATH=scripts/ci python3 -m unittest -v \
+            test_railway_source_convergence test_cap01_source_matrix

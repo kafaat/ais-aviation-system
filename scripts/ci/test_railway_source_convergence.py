@@ -315,6 +315,16 @@ class ConvergenceTest(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out)["verdict"], "SOURCE_CONVERGENCE_EVIDENCE_PASS")
 
+    def test_null_git_object_cannot_establish_source(self):
+        evidence = fixture()
+        null_sha = "0" * 40
+        for phase in ("before", "after"):
+            for deployment in evidence[phase]["latest"].values():
+                deployment["meta"]["commitHash"] = null_sha
+        evidence["run"]["summary"]["source"] = null_sha
+        with self.assertRaisesRegex(EvidenceError, "INVALID_SOURCE_SHA"):
+            verify(evidence, null_sha, EXPECTED)
+
     def test_invalid_source(self):
         with self.assertRaisesRegex(EvidenceError, "INVALID_SOURCE_SHA"):
             verify(fixture(), "main", EXPECTED)

@@ -39,6 +39,78 @@ class Cap01MatrixTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("CAP-01", result.stderr)
 
+    def test_report_identifiers_are_integers_in_the_catalog(self):
+        def edit_docs(root):
+            path = root / CATALOG
+            catalog = json.loads(path.read_text())
+            catalog["rows"][0]["id"] = float(catalog["rows"][0]["id"])
+            path.write_text(json.dumps(catalog))
+        self.assert_rejected(self.run_guard(edit_docs=edit_docs), "CAP-01: invalid catalog ID")
+
+    def test_integer_counts_are_not_interchangeable_with_floats(self):
+        for target, fields in (
+            (MATRIX, ("required_nonavailable",)),
+            (MATRIX, ("counts", "partial")),
+            (CATALOG, ("counts", "product_scope", "required")),
+            (LEDGER, ("report_catalog", "expected_total")),
+            (LEDGER, ("report_catalog", "available")),
+        ):
+            with self.subTest(target=target, fields=fields):
+                def edit_docs(root):
+                    path = root / target
+                    doc = json.loads(path.read_text())
+                    parent = doc
+                    for key in fields[:-1]:
+                        parent = parent[key]
+                    parent[fields[-1]] = float(parent[fields[-1]])
+                    path.write_text(json.dumps(doc))
+                self.assert_rejected(self.run_guard(edit_docs=edit_docs), "CAP-01: invalid count type")
+
+    def test_nonfinite_json_cannot_be_used_as_evidence(self):
+        for token in ("NaN", "Infinity", "-Infinity", "1e400"):
+            with self.subTest(token=token):
+                def edit_docs(root):
+                    path = root / MATRIX
+                    path.write_text('{"extra":' + token + ',' + path.read_text().lstrip()[1:])
+                result = self.run_guard(edit_docs=edit_docs)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("CAP-01: nonfinite number", result.stderr)
+
+    def test_local_evidence_cannot_claim_activation_or_promotion(self):
+        for stage in ("local_source_progress", "verification_followup"):
+            for key, value in (("availability_promotions", 1), ("availability_promotions", False),
+                               ("production_activation", "performed")):
+                with self.subTest(stage=stage, key=key, value=value):
+                    def edit_docs(root):
+                        ledger = json.loads((root / LEDGER).read_text())
+                        cap = next(r for r in ledger["findings"] if r["id"] == "CAP-01")
+                        cap[stage][key] = value
+                        (root / LEDGER).write_text(json.dumps(ledger))
+                    self.assert_rejected(self.run_guard(edit_docs=edit_docs), "CAP-01: invalid local claim")
+
+    def test_local_progress_tracks_only_implemented_rows(self):
+        for edit in ("replace", "duplicate", "float", "base", "empty"):
+            with self.subTest(edit=edit):
+                def edit_docs(root):
+                    ledger = json.loads((root / LEDGER).read_text())
+                    progress = next(r for r in ledger["findings"] if r["id"] == "CAP-01")["local_source_progress"]
+                    ids = progress["report_ids"]
+                    if edit == "replace":
+                        ids[0] = 37
+                    elif edit == "duplicate":
+                        ids.append(ids[0])
+                    elif edit == "float":
+                        ids[0] = float(ids[0])
+                    elif edit == "base":
+                        progress["base_sha"] = "a" * 40
+                    else:
+                        matrix = json.loads((root / MATRIX).read_text())
+                        row = next(r for r in matrix["rows"] if r["id"] == ids[0])
+                        row["implemented_in_this_change"] = " "
+                        (root / MATRIX).write_text(json.dumps(matrix))
+                    (root / LEDGER).write_text(json.dumps(ledger))
+                self.assert_rejected(self.run_guard(edit_docs=edit_docs), "CAP-01: local progress mismatch")
+
     def test_exact_matrix_passes(self):
         self.assertEqual(self.run_guard().returncode, 0)
 
