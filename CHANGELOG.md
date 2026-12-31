@@ -2,6 +2,14 @@
 
 ## What's Changed in v1.46.0
 
+### Upgrade and operations
+
+- **Database settings.** Before restarting the API or worker, remove an explicit `DB_QUEUE_LIMIT=0` or set a finite value from 1 to 10000. The default is 100 waiting requests per pool. Keep `DB_MAX_IDLE` at or below `DB_POOL_SIZE`. Invalid settings stop startup. See the [connection budget](https://github.com/kafaat/ais-aviation-system/blob/cf6c6725531d9a6d1322fe5d471433747fc1c1d2/docs/operations/database-admission-budget.md).
+- **Schema.** Verify the backup and migration history before rollout. Migration 0082 records ticket coupon history using triggers. Migration 0083 adds an attempt token and lease expiry to warehouse exports. Check trigger permissions and verify both migrations on the target database.
+- **Refunds.** A lost dispute can send a split refund to finance review even when events arrive out of order. Flagged shares require administrative review. Check the provider record before resuming settlement.
+- **Health.** The API can remain ready while authentication is degraded or Redis falls back to process memory. Inspect administrative health and verify login separately. Use `/auth/live` for process liveness and `/auth/health` for database readiness.
+- **Acceptance.** Confirm that web, auth, worker, migrator and acceptance services use the same intended source during staging verification. Record login, cleanup and provider isolation. Reporting changes leave CAP-01 partial pending operator evidence.
+
 <!-- ais-release-source: cf6c6725531d9a6d1322fe5d471433747fc1c1d2 -->
 <!-- ais-release-notes:start -->
 
