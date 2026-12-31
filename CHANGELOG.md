@@ -2,7 +2,7 @@
 
 ## What's Changed in v1.46.0
 
-<!-- ais-release-source: 37e13970cebe3b1d351ae4bfe51c2553399d6f51 -->
+<!-- ais-release-source: cf6c6725531d9a6d1322fe5d471433747fc1c1d2 -->
 <!-- ais-release-notes:start -->
 
 ### Features
@@ -81,6 +81,7 @@
 - chore(deps): bump the contracts-compatible group (e4fc8e64)
 - chore(ci): bump codecov/codecov-action (6dbaea90)
 - chore(deps): bump the npm-compatible group with 14 updates (cc0b406e)
+- chore(deps): drop the @types/node-cron stub (b4a400d8)
 
 ### Other Changes
 
@@ -192,6 +193,8 @@
 - Merge pull request #471 from kafaat/dependabot/npm_and_yarn/npm-compatible-84aa08a720 (51313c98)
 - style(deps): indent the js-yaml override like its neighbours (bde29b7d)
 - Merge pull request #473 from kafaat/fix/js-yaml-ghsa-2xrw (37e13970)
+- Merge branch 'main' into chore/drop-types-node-cron (315096a5)
+- Merge pull request #472 from kafaat/chore/drop-types-node-cron (cf6c6725)
 
 **Full Changelog**: https://github.com/kafaat/ais-aviation-system/compare/v1.45.5...v1.46.0
 
