@@ -23,6 +23,28 @@ class DockerCachePolicy(unittest.TestCase):
         self.validate = (ROOT / ".github/workflows/docker-image-validation.yml").read_text()
         self.smoke = (ROOT / "scripts/ci/docker-image-smoke.sh").read_text()
 
+    def test_version_proposals_use_pr_checks_without_a_duplicate_push(self):
+        triggers = self.publish.split("\non:\n", 1)[1].split("\nenv:", 1)[0]
+        push = triggers.split("  push:\n", 1)[1].split("  pull_request:\n", 1)[0]
+        self.assertIn('branches: [main, develop, "release/**", "!release/v[0-9]*"]', push)
+        self.assertIn('tags:\n      - "v*"', push)
+        self.assertIn("  pull_request:\n    branches: [main, develop]", triggers)
+        self.assertIn("  workflow_dispatch:\n", triggers)
+
+    def test_release_branch_push_cannot_publish_images(self):
+        # Inspect the publishing job itself, not a guard in a different job.
+        docker = self.publish.split("\n  docker:\n", 1)[1]
+        docker = re.split(r"^  [\w-]+:", docker, maxsplit=1, flags=re.MULTILINE)[0]
+        self.assertEqual(
+            re.findall(r"^    if: (.+)$", docker, re.MULTILINE),
+            ["(github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/release/'))"
+             " || needs.release-deployment.outputs.requested == 'true'"],
+        )
+        self.assertIn("needs: [build, release-deployment]", docker)
+        for name in ("Build and push Docker image", "Build and push auth service image",
+                     "Build and push migrator image (for database migrations)"):
+            self.assertIn("push: true", step(docker, name))
+
     def test_publishing_refreshes_os_security_packages(self):
         for name, cache_policy in (
             ("Build and push Docker image", "no-cache-filters: base"),
