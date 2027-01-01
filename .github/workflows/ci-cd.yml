@@ -2,7 +2,9 @@ name: CI/CD Pipeline
 
 on:
   push:
-    branches: [main, develop, "release/**"]
+    # Version proposals use pull_request or the release automation dispatch.
+    # A second run on push would report the same required check names.
+    branches: [main, develop, "release/**", "!release/v[0-9]*"]
     tags:
       - "v*"
   pull_request:
@@ -953,7 +955,8 @@ jobs:
     name: Build Docker Image
     runs-on: ubuntu-latest
     needs: [build, release-deployment]
-    if: github.event_name == 'push' || needs.release-deployment.outputs.requested == 'true'
+    # Proposal branches run CI without publishing application, migrator or auth images.
+    if: (github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/release/')) || needs.release-deployment.outputs.requested == 'true'
     permissions:
       contents: read
       packages: write

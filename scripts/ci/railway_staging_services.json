@@ -1,0 +1,25 @@
+{
+  "description": "Railway service ids for the ais-aviation-staging project. Identifiers, not credentials.",
+  "services": [
+    {
+      "name": "ais-web",
+      "id": "6ef46fb1-e413-41db-924e-e15c8e5644ae"
+    },
+    {
+      "name": "ais-auth",
+      "id": "ad6ea224-51e3-4c27-8d86-47e7ece0ff97"
+    },
+    {
+      "name": "ais-worker",
+      "id": "36b7cace-cafa-4c53-87e5-e46bda08c43e"
+    },
+    {
+      "name": "ais-migrate",
+      "id": "b0382234-a412-4976-b6cf-77c5dfe88f67"
+    },
+    {
+      "name": "ais-acceptance",
+      "id": "a929f4a9-2e31-4c2f-b2c5-df0f042b053a"
+    }
+  ]
+}
